@@ -151,7 +151,7 @@ See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the seven modules and t
 
 **Demo mode:** leave `VITE_API_BASE_URL` blank to use deterministic project-specific analysis and browser storage.
 
-**Live mode:** configure `LLM_API_KEY` in the backend `.env`. The key stays in the Node process and is never sent to or bundled into the frontend. Live mode requires the backend and uses SQLite for accounts, profiles, projects, and pipeline runs.
+**Live mode:** configure `LLM_API_KEY` in the backend `.env` to use the remote AI provider. The key stays in the Node process and is never sent to or bundled into the frontend. Live mode requires the backend and uses SQLite for accounts, profiles, projects, and pipeline runs. If the provider key is absent, the backend remains available and the frontend uses the built-in deterministic project-analysis engine; generated runs are labelled **Demo engine**, workspace diagrams and learning plans are labelled as blueprint-based, and mentor replies identify themselves as built-in. This fallback does not call or imitate OpenAI.
 
 ## Stack
 

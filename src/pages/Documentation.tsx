@@ -22,6 +22,8 @@ export default function Documentation() {
   const [generated, setGenerated] = useState<ProjectReport | null>(null)
   const [generating, setGenerating] = useState<ReportKind | null>(null)
   const [copied, setCopied] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
   const [params] = useSearchParams()
   const previewRef = useRef<HTMLElement>(null)
   const [loading, setLoading] = useState(true)
@@ -52,6 +54,8 @@ export default function Documentation() {
   }, [projectId])
 
   const content = useMemo(() => generated?.content ?? '', [generated])
+  useEffect(() => { setDraft(generated?.content ?? ''); setEditing(false) }, [generated])
+  const effectiveContent = editing ? draft : content
   const generateReportFor = async (kind: ReportKind) => {
     if (!project) return
     setGenerating(kind)
@@ -78,12 +82,12 @@ export default function Documentation() {
     anchor.remove()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
-  const download = () => { if (content) downloadFile(new Blob([content], { type: 'text/markdown;charset=utf-8' }), 'md') }
+  const download = () => { if (effectiveContent) downloadFile(new Blob([effectiveContent], { type: 'text/markdown;charset=utf-8' }), 'md') }
   const copy = async () => {
-    try { await navigator.clipboard.writeText(content); setCopied(true); window.setTimeout(() => setCopied(false), 2000) }
+    try { await navigator.clipboard.writeText(effectiveContent); setCopied(true); window.setTimeout(() => setCopied(false), 2000) }
     catch { setError('Copying is not available in this browser. Use the Markdown download instead.') }
   }
-  const downloadWord = () => { if (content && project) downloadFile(new Blob([makeWordHtml(content, project.title)], { type: 'application/msword;charset=utf-8' }), 'doc') }
+  const downloadWord = () => { if (effectiveContent && project) downloadFile(new Blob([makeWordHtml(effectiveContent, project.title)], { type: 'application/msword;charset=utf-8' }), 'doc') }
 
   if (loading) return <p className="page-loading"><LoaderCircle className="spin" size={18} /> Loading your documents…</p>
   if (!project) return <section className="docs-empty">
@@ -115,8 +119,8 @@ export default function Documentation() {
       })}
     </div>
     {generated && <section className="docs-preview" aria-labelledby="docs-preview-title" ref={previewRef}>
-      <div className="docs-preview-head"><div><span className="muted-label">REPORT PREVIEW</span><h2 id="docs-preview-title">{reportOptions.find(item => item.kind === generated.kind)?.title}</h2></div><div className="docs-export-actions"><button type="button" className="button button-primary" onClick={() => window.print()}><Printer size={15} /> Save as PDF</button><button type="button" className="button button-ghost" onClick={downloadWord}><FileText size={15} /> Word (.doc)</button><button type="button" className="button button-ghost" onClick={download}><ArrowDownToLine size={15} /> Markdown</button><button type="button" className="button button-ghost" onClick={copy}>{copied ? <><Check size={15} /> Copied</> : <><Copy size={15} /> Copy</>}</button></div></div>
-      <div className="docs-paper"><Markdown className="doc-render" text={content} /></div>
+      <div className="docs-preview-head"><div><span className="muted-label">REPORT PREVIEW</span><h2 id="docs-preview-title">{reportOptions.find(item => item.kind === generated.kind)?.title}</h2></div><div className="docs-export-actions"><button type="button" className="button button-ghost" onClick={() => setEditing(value => !value)}>{editing ? 'Preview' : 'Edit content'}</button><button type="button" className="button button-primary" onClick={() => window.print()}><Printer size={15} /> Save as PDF</button><button type="button" className="button button-ghost" onClick={downloadWord}><FileText size={15} /> Word (.doc)</button><button type="button" className="button button-ghost" onClick={download}><ArrowDownToLine size={15} /> Markdown</button><button type="button" className="button button-ghost" onClick={copy}>{copied ? <><Check size={15} /> Copied</> : <><Copy size={15} /> Copy</>}</button></div></div>
+      {editing ? <div className="docs-editor"><label htmlFor="synopsis-editor">Edit generated content</label><textarea id="synopsis-editor" value={draft} onChange={event => setDraft(event.target.value)} /></div> : <div className="docs-paper"><Markdown className="doc-render" text={effectiveContent} /></div>}
       <p className="docs-preview-note">Generated from your saved project information, analysis, and milestone updates. Save as PDF opens your browser’s print dialog; choose “Save as PDF.” The Word file opens in Word-compatible applications.</p>
     </section>}
   </section>

@@ -25,6 +25,8 @@ const port = Number(process.env.PORT ?? 3000)
 const model = process.env.LLM_MODEL ?? 'gpt-4o-mini'
 const baseUrl = (process.env.LLM_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, '')
 const apiKey = process.env.LLM_API_KEY
+const youtubeApiKey = process.env.YOUTUBE_API_KEY?.trim() || ''
+const unsplashAccessKey = process.env.UNSPLASH_ACCESS_KEY?.trim() || ''
 const frontendOrigin = process.env.FRONTEND_ORIGIN ?? 'http://localhost:5173'
 const requestTimeoutMs = Number(process.env.LLM_TIMEOUT_MS ?? 60000)
 // A full week-by-week plan is long; a lower limit cuts the JSON off mid-answer.
@@ -219,6 +221,85 @@ const mentorSummarySchema = z.object({
   attention: z.enum(['none', 'watch', 'act']),
   attentionReason: z.string().trim().max(300),
 })
+const workspaceSchema = z.object({
+  mindMap: z.object({
+    centralTopic: z.string().trim().min(1).max(120),
+    branches: z.array(z.object({
+      label: z.string().trim().min(1).max(80),
+      detail: z.string().trim().min(1).max(300),
+      children: z.array(z.object({
+        label: z.string().trim().min(1).max(80),
+        detail: z.string().trim().min(1).max(300),
+      })).max(8),
+    })).min(2).max(8),
+  }),
+  architecture: z.object({
+    layers: z.array(z.object({
+      name: z.string().trim().min(1).max(60),
+      technology: z.string().trim().min(1).max(100),
+      description: z.string().trim().min(1).max(300),
+    })).min(3).max(8),
+    dataFlow: z.array(z.object({
+      from: z.string().trim().min(1).max(60),
+      to: z.string().trim().min(1).max(60),
+      label: z.string().trim().min(1).max(100),
+    })).min(2).max(12),
+  }),
+  learning: z.object({
+    roadmap: z.array(z.object({
+      week: z.number().int().min(1).max(24),
+      title: z.string().trim().min(1).max(100),
+      description: z.string().trim().min(1).max(300),
+      resources: z.array(z.string().trim().min(1).max(160)).max(6),
+    })).min(1).max(24),
+    resources: z.array(z.object({
+      title: z.string().trim().min(1).max(120),
+      url: z.string().url(),
+      provider: z.string().trim().min(1).max(80),
+      description: z.string().trim().min(1).max(300),
+      skillLevel: z.enum(['Beginner', 'Intermediate', 'Advanced']),
+    })).min(3).max(12),
+  }),
+})
+
+function buildDemoWorkspace(project, results) {
+  const scope = results.scopeAndStack
+  const modules = scope.projectModules.slice(0, 6)
+  const technologies = scope.techStack.slice(0, 6)
+  const branches = [
+    { label: 'Core modules', detail: 'The functional modules proposed in the saved project blueprint.', children: modules.map(label => ({ label, detail: `Part of the ${project.title} project scope.` })) },
+    { label: 'Technology stack', detail: 'Technologies selected in the project blueprint.', children: technologies.map(item => ({ label: item.choice, detail: `${item.layer}: ${item.reason}` })) },
+    { label: 'Project phases', detail: 'The saved week-by-week implementation plan.', children: results.plan.milestones.slice(0, 6).map(item => ({ label: `Week ${item.week}: ${item.title}`, detail: item.tasks[0] ?? item.title })) },
+    { label: 'Users and outcomes', detail: `Designed for ${scope.targetUsers}.`, children: scope.expectedDeliverables.slice(0, 4).map(label => ({ label, detail: 'Expected deliverable from the approved project scope.' })) },
+  ].filter(branch => branch.children.length)
+  const stackChoice = (pattern, fallback) => technologies.find(item => pattern.test(`${item.layer} ${item.choice}`))?.choice ?? fallback
+  const layers = [
+    { name: 'Frontend', technology: stackChoice(/front|web|react|vue|angular|ui/i, 'Project user interface'), description: `Screens and interactions used by ${scope.targetUsers}.` },
+    { name: 'Backend API', technology: stackChoice(/back|server|api|node|django|flask/i, 'Application service'), description: 'Validates requests and coordinates project operations.' },
+    { name: 'Database', technology: stackChoice(/database|mongo|sql|data store/i, 'Project data store'), description: 'Stores project records and application state.' },
+    { name: project.domain === 'ai_ml' ? 'AI / ML processing' : 'Integrations', technology: stackChoice(/ai|ml|python|integrat/i, project.domain === 'ai_ml' ? 'Model or analytics component' : 'External services'), description: project.domain === 'ai_ml' ? 'Processes project inputs and returns model outputs.' : 'Connects the application to selected external services.' },
+  ]
+  const dataFlow = layers.slice(0, -1).map((layer, index) => ({ from: layer.name, to: layers[index + 1].name, label: index === 0 ? 'User request' : index === 1 ? 'Validated application data' : 'Read or write project data' }))
+  const docs = [
+    { title: 'MDN Web Docs', url: 'https://developer.mozilla.org/', provider: 'MDN', description: 'Official HTML, CSS and JavaScript reference.', skillLevel: 'Beginner' },
+    { title: 'GitHub Skills', url: 'https://skills.github.com/', provider: 'GitHub', description: 'Guided exercises for repository and collaboration basics.', skillLevel: 'Beginner' },
+    { title: 'React Learn', url: 'https://react.dev/learn', provider: 'React', description: 'Official React tutorials and concepts.', skillLevel: 'Beginner' },
+    { title: 'Python Tutorial', url: 'https://docs.python.org/3/tutorial/', provider: 'Python', description: 'Official Python language tutorial.', skillLevel: 'Beginner' },
+    { title: 'MongoDB Manual', url: 'https://www.mongodb.com/docs/manual/', provider: 'MongoDB', description: 'Official database concepts and reference.', skillLevel: 'Intermediate' },
+    { title: 'Node.js Learn', url: 'https://nodejs.org/en/learn', provider: 'Node.js', description: 'Official guides for the Node.js runtime.', skillLevel: 'Beginner' },
+  ]
+  const weeks = results.plan.milestones.map(item => ({
+    week: item.week,
+    title: item.title,
+    description: item.tasks.slice(0, 2).join(' '),
+    resources: technologies.slice(0, 3).map(tech => tech.choice),
+  }))
+  return {
+    mindMap: { centralTopic: project.title, branches },
+    architecture: { layers, dataFlow },
+    learning: { roadmap: weeks, resources: docs.slice(0, 6) },
+  }
+}
 
 function sendJson(request, response, status, payload) {
   applySecurityHeaders(request, response)
@@ -642,6 +723,26 @@ const server = createServer(async (request, response) => {
         const createdAt=new Date().toISOString(); const run={id:`run_${randomUUID()}`,projectId:project.id,status:'queued',analysisMode:'live',steps:['feasibility','scope_tech','planner','risk'].map(agentId=>({agentId,status:'queued'})),createdAt}
         saveRun(run); setLatestRun(project.id,run.id); setImmediate(()=>void processRun(run,{project,profile})); auditLog('pipeline_trigger', { userId: user.id, studentId: profile.id, projectId: project.id, runId: run.id }); sendJson(request, response,201,run); return
       }
+      const demoRunMatch=url.pathname.match(/^\/projects\/([^/]+)\/pipeline-runs\/demo$/)
+      if(demoRunMatch && request.method==='POST') {
+        const project=getProject(user,demoRunMatch[1]); if(!project) throw Object.assign(new Error('Project not found.'),{status:404})
+        const body=z.object({results:analysisSchema}).parse(await readJson(request))
+        const now=new Date().toISOString()
+        const run={
+          id:`run_${randomUUID()}`,
+          projectId:project.id,
+          status:'completed',
+          analysisMode:'demo',
+          steps:['feasibility','scope_tech','planner','risk'].map(agentId=>({agentId,status:'completed',startedAt:now,finishedAt:now,summary:'Completed with the built-in project analysis engine.'})),
+          createdAt:now,
+          finishedAt:now,
+          results:body.results,
+        }
+        saveRun(run)
+        setLatestRun(project.id,run.id)
+        auditLog('pipeline_trigger', { userId:user.id, studentId:project.studentId, projectId:project.id, runId:run.id, status:'demo' })
+        sendJson(request,response,201,run); return
+      }
       const runMatch=url.pathname.match(/^\/pipeline-runs\/([^/]+)$/)
       if(runMatch && request.method==='GET') { const run=getRun(user,runMatch[1]); if(!run) throw Object.assign(new Error('Pipeline run not found.'),{status:404}); sendJson(request, response,200,run);return }
       const cancelMatch=url.pathname.match(/^\/pipeline-runs\/([^/]+)\/cancel$/)
@@ -657,7 +758,6 @@ const server = createServer(async (request, response) => {
         const body = z.object({ text: z.string().trim().min(1).max(2000) }).parse(await readJson(request))
         const project=getProject(user,chatMatch[1])
         if(!project) throw Object.assign(new Error('Project not found.'),{status:404})
-        if(!apiKey) throw Object.assign(new Error('The AI mentor is unavailable until LLM_API_KEY is configured on the backend.'),{status:503})
         const key = `${user.id}:${chatMatch[1]}`
         const attempts = mentorAttempts.get(key) ?? { count: 0, until: 0 }
         if (attempts.until <= Date.now()) { attempts.count = 0; attempts.until = Date.now() + 60000 }
@@ -675,6 +775,20 @@ const server = createServer(async (request, response) => {
             milestones:getMilestoneProgress(user,project.id).map(item=>({week:item.week,status:item.status})),
           },
           conversation:history.map(message=>({role:message.role,text:message.text})),
+        }
+        if (!apiKey) {
+          const currentPlan = latestRun?.results?.plan
+          const completedWeeks = new Set(getMilestoneProgress(user, project.id).filter(item => item.status === 'done').map(item => item.week))
+          const next = currentPlan?.milestones.find(item => !completedWeeks.has(item.week))
+          const isError = /\berror\b|exception|failed|bug|crash/i.test(body.text)
+          const replyText = isError
+            ? `Built-in mentor (OpenAI not configured): I can't inspect code or run a live diagnosis here. Please paste the exact error text and the code around the line it mentions. For ${project.title}, keep the next step small${next ? `: ${next.tasks[0]}` : ''}.`
+            : `Built-in mentor (OpenAI not configured): For ${project.title}, ${next ? `focus on Week ${next.week}, “${next.title}”. A useful next task is: ${next.tasks[0]}` : 'review your project blueprint and choose the next small task to test'}.`
+          const mentorReply=saveMentorMessage(user,project.id,'mentor',replyText)
+          attempts.count+=1
+          mentorAttempts.set(key,attempts)
+          auditLog('mentor_reply', { userId:user.id, studentId:profile?.id, projectId:project.id })
+          sendJson(request,response,201,{studentMessage,mentorReply}); return
         }
         try {
           const mentorResult=await callAgent({
@@ -695,6 +809,79 @@ const server = createServer(async (request, response) => {
           mentorAttempts.set(key,attempts)
           throw error
         }
+      }
+      const workspaceMatch = url.pathname.match(/^\/projects\/([^/]+)\/workspace$/)
+      if (workspaceMatch && request.method === 'POST') {
+        const project = getProject(user, workspaceMatch[1])
+        if (!project) throw Object.assign(new Error('Project not found.'), { status: 404 })
+        const latestRun = project.latestRunId ? getRun(user, project.latestRunId) : null
+        if (!latestRun?.results) throw Object.assign(new Error('Complete project analysis before opening its visualization workspace.'), { status: 409 })
+        if (!apiKey) {
+          sendJson(request, response, 200, { ...buildDemoWorkspace(project, latestRun.results), generationMode: 'demo' })
+          return
+        }
+        const profile = getProfile(user)
+        const context = {
+          project: { title: project.title, description: project.description, domain: project.customDomain || project.domain, durationWeeks: project.durationWeeks },
+          student: profile ? { skills: profile.skills, weeklyHours: profile.weeklyHours, priorProjects: profile.priorProjects, assessment: profile.assessment } : null,
+          blueprint: latestRun?.results ?? null,
+        }
+        const generated = await callAgent({
+          id: 'workspace',
+          name: 'Project Visualization and Learning Specialist',
+          schema: workspaceSchema,
+          prompt: 'Generate a project-specific mind map, system architecture, week-by-week learning roadmap and official learning resources. Do not invent providers or URLs. Prefer official documentation URLs from known providers. Architecture layer names and technology names must reflect the supplied blueprint and selected stack. Mind-map branches must cover the actual concept, modules, technologies, data, AI/ML components when applicable, and delivery phases. Keep descriptions concise and technically accurate.',
+          context,
+          signal: new AbortController().signal,
+          temperature: 0.3,
+        })
+        sendJson(request, response, 200, { ...generated, generationMode: 'live' })
+        return
+      }
+      const youtubeMatch = url.pathname.match(/^\/projects\/([^/]+)\/youtube$/)
+      if (youtubeMatch && request.method === 'GET') {
+        if (!getProject(user, youtubeMatch[1])) throw Object.assign(new Error('Project not found.'), { status: 404 })
+        if (!youtubeApiKey) throw Object.assign(new Error('YouTube API is not configured. Use the YouTube search fallback.'), { status: 503 })
+        const query = (url.searchParams.get('q') ?? '').trim().slice(0, 120)
+        if (!query) throw Object.assign(new Error('Enter a search query.'), { status: 422 })
+        const providerUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=6&q=${encodeURIComponent(query)}&key=${encodeURIComponent(youtubeApiKey)}`
+        const providerResponse = await fetch(providerUrl)
+        if (!providerResponse.ok) throw Object.assign(new Error('YouTube returned an unavailable response.'), { status: 502 })
+        const payload = await providerResponse.json()
+        const videos = (payload.items ?? []).map(item => ({
+          id: item.id?.videoId,
+          title: item.snippet?.title,
+          channelTitle: item.snippet?.channelTitle,
+          description: item.snippet?.description,
+          thumbnail: item.snippet?.thumbnails?.medium?.url ?? item.snippet?.thumbnails?.default?.url,
+          publishedAt: item.snippet?.publishedAt,
+          url: item.id?.videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(item.id.videoId)}` : null,
+        })).filter(item => item.id && item.url)
+        sendJson(request, response, 200, { videos })
+        return
+      }
+      const galleryMatch = url.pathname.match(/^\/projects\/([^/]+)\/gallery$/)
+      if (galleryMatch && request.method === 'GET') {
+        const project = getProject(user, galleryMatch[1])
+        if (!project) throw Object.assign(new Error('Project not found.'), { status: 404 })
+        if (!unsplashAccessKey) throw Object.assign(new Error('Visual search API is not configured. Curated references remain available.'), { status: 503 })
+        const query = (url.searchParams.get('q') || project.title).trim().slice(0, 120)
+        const providerUrl = `https://api.unsplash.com/search/photos?per_page=6&orientation=landscape&query=${encodeURIComponent(query)}`
+        const providerResponse = await fetch(providerUrl, { headers: { Authorization: `Client-ID ${unsplashAccessKey}` } })
+        if (!providerResponse.ok) throw Object.assign(new Error('Visual search returned an unavailable response.'), { status: 502 })
+        const payload = await providerResponse.json()
+        const images = (payload.results ?? []).map(image => ({
+          id: image.id,
+          url: image.urls?.regular,
+          thumb: image.urls?.small,
+          alt: image.alt_description || image.description || project.title,
+          source: 'Unsplash',
+          sourceUrl: image.links?.html,
+          photographer: image.user?.name,
+          photographerUrl: image.user?.links?.html,
+        })).filter(image => image.url)
+        sendJson(request, response, 200, { images })
+        return
       }
       const reportListMatch = url.pathname.match(/^\/projects\/([^/]+)\/reports$/)
       if (reportListMatch && request.method === 'GET') { sendJson(request, response, 200, listReports(user, reportListMatch[1])); return }

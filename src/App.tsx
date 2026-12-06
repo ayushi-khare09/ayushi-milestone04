@@ -1,7 +1,7 @@
 import { useEffect, useState, Suspense, lazy } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { BookOpenText, FolderKanban, LayoutDashboard, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, UserRound } from 'lucide-react'
+import { BookOpenText, FolderKanban, LayoutDashboard, Map, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, UserRound } from 'lucide-react'
 import { RequireAuth, RequireFaculty, useAuth } from './auth/AuthContext'
 import { Brand, PageLoading } from './components/ui'
 import { UserMenu } from './components/UserMenu'
@@ -16,10 +16,12 @@ const Projects = lazy(() => import('./pages/Projects'))
 const ProjectRun = lazy(() => import('./pages/ProjectRun'))
 const Mentor = lazy(() => import('./pages/Mentor'))
 const Documentation = lazy(() => import('./pages/Documentation'))
+const Workspace = lazy(() => import('./pages/Workspace'))
 const Settings = lazy(() => import('./pages/Settings'))
 const FacultyDashboard = lazy(() => import('./pages/FacultyDashboard'))
 const FacultyProject = lazy(() => import('./pages/FacultyProject'))
 import { ForgotPassword, Register, SignIn } from './pages/Auth'
+import { InspirationModal } from './components/InspirationModal'
 
 const pageTitle = (pathname: string) =>
   pathname === '/sign-in' ? 'Sign in · Stratum'
@@ -31,6 +33,7 @@ const pageTitle = (pathname: string) =>
       : pathname === '/projects' ? 'My projects · Stratum'
         : pathname === '/mentor' ? 'AI Mentor · Stratum'
           : pathname === '/documentation' ? 'Documentation & Reports · Stratum'
+            : pathname === '/workspace' ? 'Visualize & Explore · Stratum'
         : pathname.startsWith('/projects/') ? 'Project · Stratum'
           : pathname === '/faculty' ? 'Faculty dashboard · Stratum'
             : pathname.startsWith('/faculty/') ? 'Student project · Stratum'
@@ -116,6 +119,7 @@ function App() {
               <Route path="/projects" element={<RequireAuth><Projects /></RequireAuth>} />
               <Route path="/mentor" element={<RequireAuth><Mentor /></RequireAuth>} />
               <Route path="/documentation" element={<RequireAuth><Documentation /></RequireAuth>} />
+              <Route path="/workspace" element={<RequireAuth><Workspace /></RequireAuth>} />
               <Route path="/settings" element={<RequireAuth><Settings profile={profile} onProfileSaved={setProfile} /></RequireAuth>} />
               <Route path="/projects/:projectId" element={<RequireAuth><ProjectRun /></RequireAuth>} />
               <Route path="*" element={<Navigate to="/" replace />} />
@@ -124,6 +128,7 @@ function App() {
         </motion.main>
       </AnimatePresence>
       <SiteFooter />
+      {!isFaculty && user && <InspirationModal studentName={user.name} />}
     </div>
   )
 }
@@ -134,6 +139,8 @@ function StudentSidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
     { to: '/projects', label: 'My projects', short: 'Projects', icon: FolderKanban },
     { to: '/mentor', label: 'AI mentor', short: 'Mentor', icon: MessageCircle },
     { to: '/documentation', label: 'Documentation', short: 'Reports', icon: BookOpenText },
+    { to: '/workspace?tab=visualize', label: 'Visualize & Explore', short: 'Visualize', icon: Network },
+    { to: '/workspace?tab=learn', label: 'Learn & Explore', short: 'Learn', icon: Map },
     { to: '/onboarding', label: 'Profile', short: 'Profile', icon: UserRound },
     // On a phone the bottom bar has room for five; Settings is in the account menu there.
     { to: '/settings', label: 'Settings', short: 'Settings', icon: SettingsIcon, wideOnly: true },

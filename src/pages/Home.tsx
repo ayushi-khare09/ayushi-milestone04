@@ -9,6 +9,7 @@ import { api } from '../services/api'
 import { PROFICIENCY_LABELS, SKILL_CATALOG, projectTypeLabel } from '../lib/skills'
 import { skillFit, type SkillFitStatus } from '../agents/engine'
 import { IdeaEstimator } from '../components/IdeaEstimator'
+import { ProjectAnalytics } from '../components/ProjectAnalytics'
 import { AGENTS } from '../agents/registry'
  
 import type { MilestoneStatus, Proficiency, ProjectIdea, RunStatus, StudentProfile } from '../types/models'
@@ -250,6 +251,8 @@ function Dashboard({ name, profile }: { name: string; profile: StudentProfile | 
           </li>
         </ul>
       )}
+
+      {profile && !loading && <div className="dashboard-analytics-wrap"><ProjectAnalytics projects={projects ?? []} /></div>}
 
       <div className="dash-grid">
         <div className="dash-col">

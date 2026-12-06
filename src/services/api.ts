@@ -5,8 +5,9 @@
  * All data belongs to the signed-in user.
  */
 import { assessSkills } from '../lib/skills'
+import { runProjectAnalysis } from '../agents/engine'
 import { load, newId, remove, save } from '../lib/storage'
-import type { FacultyMember, FacultyNote, FacultyProfile, FacultyProjectView, MentorMessage, MentorSummary, MilestoneProgress, MilestoneStatus, NewProjectIdea, PipelineRun, Proficiency, ProjectIdea, ProjectReport, StudentProfile } from '../types/models'
+import type { FacultyMember, FacultyNote, FacultyProfile, FacultyProjectView, GalleryImage, MentorMessage, MentorSummary, MilestoneProgress, MilestoneStatus, NewProjectIdea, PipelineRun, Proficiency, ProjectIdea, ProjectReport, StudentProfile, WorkspaceResult, YouTubeVideo } from '../types/models'
 import type { QuizQuestion } from '../lib/questionBank'
 import { completeDemoRun, deleteDemoRuns, getDemoRun, storeDemoRun, triggerDemoRun } from './demoPipeline'
 import { buildLocalMentorReply } from '../lib/mentor'
@@ -40,6 +41,19 @@ const cacheProject = (uid: string, project: ProjectIdea) => save(projectsKey(uid
 const summaryKey = (projectId: string) => `mentor-summary:${projectId}`
 const notesKey = (projectId: string) => `faculty-notes:${projectId}`
 const readNotes = (projectId: string) => load<FacultyNote[]>(notesKey(projectId), [])
+
+async function triggerBuiltInServerRun(projectId: string): Promise<PipelineRun> {
+  const project = await api.getProject(projectId)
+  const profile = api.getProfile() ?? await api.loadProfile()
+  if (!project || !profile) throw new ApiError('Could not load your project and profile for the built-in analysis.', 404)
+  const results = runProjectAnalysis(project, profile)
+  const run = await http<PipelineRun>(`/projects/${encodeURIComponent(projectId)}/pipeline-runs/demo`, {
+    method: 'POST',
+    body: JSON.stringify({ results }),
+  })
+  notifyDataChanged()
+  return run
+}
 
 const requireFaculty = () => {
   const session = getSession()
@@ -369,6 +383,20 @@ export const api = {
     const uid = userId()
     if (!isDemoMode) {
       const result = await http<MilestoneUpdateResult>(`/projects/${encodeURIComponent(projectId)}/milestones/${week}`, { method: 'PUT', body: JSON.stringify({ status }) })
+      if (result.adjustmentUnavailable && /LLM_API_KEY/i.test(result.adjustmentUnavailable)) {
+        const project = await api.getProject(projectId)
+        const currentRun = project?.latestRunId ? await api.getPipelineRun(project.latestRunId) : null
+        if (currentRun?.results) {
+          const progress = await api.getMilestoneProgress(projectId)
+          const results = { ...currentRun.results, plan: adjustPlanForProgress(currentRun.results.plan, progress) }
+          const adjustmentRun = await http<PipelineRun>(`/projects/${encodeURIComponent(projectId)}/pipeline-runs/demo`, {
+            method: 'POST',
+            body: JSON.stringify({ results }),
+          })
+          notifyDataChanged()
+          return { progress: result.progress, adjustmentRun }
+        }
+      }
       notifyDataChanged()
       return result
     }
@@ -434,7 +462,16 @@ export const api = {
 
   /** Triggers a new agent pipeline run for an existing project. */
   async triggerPipeline(projectId: string): Promise<PipelineRun> {
-    if (!isDemoMode) return http<PipelineRun>(`/projects/${projectId}/pipeline-runs`, { method: 'POST' })
+    if (!isDemoMode) {
+      const health = await http<{ providerConfigured: boolean }>('/health')
+      if (!health.providerConfigured) return triggerBuiltInServerRun(projectId)
+      try {
+        return await http<PipelineRun>(`/projects/${projectId}/pipeline-runs`, { method: 'POST' })
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 503 || !/LLM_API_KEY|OpenAI API key/i.test(error.message)) throw error
+        return triggerBuiltInServerRun(projectId)
+      }
+    }
     const uid = userId()
     const profile = api.getProfile()
     if (!profile) throw new ApiError('Please create your profile before submitting an idea.')
@@ -457,6 +494,23 @@ export const api = {
       return run
     }
     return http<PipelineRun>(`/pipeline-runs/${runId}`).catch(e => { if (e instanceof ApiError && e.status === 404) return null; throw e })
+  },
+
+  async generateWorkspace(projectId: string): Promise<WorkspaceResult> {
+    if (isDemoMode) throw new ApiError('Workspace AI generation requires the configured backend. Project-specific demo diagrams remain available.', 503)
+    return http<WorkspaceResult>(`/projects/${encodeURIComponent(projectId)}/workspace`, { method: 'POST' })
+  },
+
+  async searchProjectVideos(projectId: string, query: string): Promise<YouTubeVideo[]> {
+    if (isDemoMode) throw new ApiError('YouTube API configuration is available only with the backend.', 503)
+    return http<{ videos: YouTubeVideo[] }>(`/projects/${encodeURIComponent(projectId)}/youtube?q=${encodeURIComponent(query)}`)
+      .then(result => result.videos)
+  },
+
+  async searchProjectGallery(projectId: string, query: string): Promise<GalleryImage[]> {
+    if (isDemoMode) throw new ApiError('Visual search configuration is available only with the backend.', 503)
+    return http<{ images: GalleryImage[] }>(`/projects/${encodeURIComponent(projectId)}/gallery?q=${encodeURIComponent(query)}`)
+      .then(result => result.images)
   },
 
   async cancelPipeline(runId: string): Promise<void> {

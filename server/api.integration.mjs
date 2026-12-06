@@ -595,3 +595,44 @@ test('a project goes to a teacher from the same department as the student first'
   assert.equal(kept.department,'Computer Science and Engineering')
   assert.equal(kept.capacity,5)
 })
+
+test('a backend without an LLM key supports labelled built-in analysis, workspace and mentor replies',async()=>{
+  const fallbackFolder=await mkdtemp(join(tmpdir(),'projectmentor-no-llm-'))
+  const port=await unusedPort()
+  const base=`http://127.0.0.1:${port}`
+  const child=spawn(process.execPath,['server/index.mjs'],{cwd:process.cwd(),env:{...process.env,PORT:String(port),FRONTEND_ORIGIN:'http://localhost:5173',JWT_SECRET:'fallback-test-only-secret',LLM_API_KEY:'',DB_PATH:join(fallbackFolder,'fallback.sqlite')}})
+  const call=(path,{token,method='GET',body}={})=>fetch(`${base}${path}`,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:`Bearer ${token}`}:{})},body:body?JSON.stringify(body):undefined})
+  try {
+    let ready=false
+    for(let i=0;i<80;i++){try{const response=await fetch(`${base}/health`);if(response.ok){ready=true;break}}catch{}await new Promise(resolve=>setTimeout(resolve,100))}
+    assert.equal(ready,true,'backend without an LLM key should still start')
+    assert.equal((await (await call('/health')).json()).providerConfigured,false)
+    const student=await (await call('/auth/register',{method:'POST',body:{name:'Fallback Student',email:'fallback@example.test',password:'SecurePass123'}})).json()
+    const profile=await (await call('/students',{method:'POST',token:student.token,body:{name:'Fallback Student',course:'Computer Science',year:'2nd year',skills:[{skill:'JavaScript',category:'programming',level:2,selfLevel:2}],priorProjects:'one',weeklyHours:8,assessment:{score:55,level:'intermediate',strengths:['JavaScript'],growthAreas:[],verifiedShare:0,assessedAt:new Date().toISOString()}}})).json()
+    const project=await (await call('/projects',{method:'POST',token:student.token,body:{studentId:profile.id,title:'Fallback Attendance App',description:'A web application to record and review classroom attendance for a small student group.',domain:'web',durationWeeks:6}})).json()
+    assert.equal((await call(`/projects/${project.id}/pipeline-runs`,{method:'POST',token:student.token})).status,503)
+    const rating=value=>({score:value,summary:'Based on the saved student profile.'})
+    const results={
+      feasibility:{score:75,verdict:'Feasible with Modifications',notes:['Keep the first version focused.'],technicalFeasibility:rating(75),skillFeasibility:rating(70),timeFeasibility:rating(80),resourceFeasibility:rating(75),implementationComplexity:'Moderate',requiredPrerequisites:['JavaScript'],technicalChallenges:['Testing data entry'],risks:['Scope growth'],recommendations:['Build one flow first.'],strengths:['Clear use case'],weaknesses:['Limited testing time']},
+      scopeAndStack:{projectTitle:project.title,problemStatement:'Attendance is difficult to record consistently.',projectObjectives:['Record attendance'],targetUsers:'Teachers and students',proposedSolution:'A small attendance web application.',functionalRequirements:['Add attendance records'],nonFunctionalRequirements:['Protect student information'],coreFeatures:['Attendance form'],optionalAdvancedFeatures:[],mvp:['Create and review a record'],projectModules:['Attendance records','Class list'],projectBoundaries:['One class'],inScope:['Attendance entry'],outOfScope:['Institution-wide analytics'],expectedDeliverables:['Working attendance app'],successCriteria:['A teacher can record a class attendance'],dependenciesAndAssumptions:[],techStack:[{layer:'Frontend',choice:'React',reason:'Builds the web interface.',advantages:['Reusable components'],limitations:['Requires JavaScript'],alternatives:['Vue'],learningDifficulty:'Moderate',compatibility:'Works with the project API.'}],summary:'A focused attendance application.'},
+      plan:{projectDurationWeeks:6,totalWeeks:6,summary:'Six-week implementation plan.',milestones:Array.from({length:6},(_,index)=>({week:index+1,title:`Week ${index+1} delivery`,tasks:['Build and test one focused increment.'],dependencies:[],estimatedHours:4,deliverables:['Working increment'],status:'planned',requiredSkills:['JavaScript'],testingCheckpoint:'Verify the main flow.',riskMitigation:'Keep the MVP focused.'}))},
+      risk:{risks:[{title:'Scope growth',severity:'medium',mitigation:'Keep the MVP limited to the agreed flows.'}],summary:'Review risks weekly.'},
+    }
+    const generated=await call(`/projects/${project.id}/pipeline-runs/demo`,{method:'POST',token:student.token,body:{results}})
+    assert.equal(generated.status,201)
+    const run=await generated.json()
+    assert.equal(run.status,'completed')
+    assert.equal(run.analysisMode,'demo')
+    const workspace=await call(`/projects/${project.id}/workspace`,{method:'POST',token:student.token})
+    assert.equal(workspace.status,200)
+    const workspaceBody=await workspace.json()
+    assert.equal(workspaceBody.generationMode,'demo')
+    assert.equal(workspaceBody.mindMap.centralTopic,project.title)
+    const mentor=await call(`/projects/${project.id}/mentor/messages`,{method:'POST',token:student.token,body:{text:'What should I build next?'}})
+    assert.equal(mentor.status,201)
+    assert.match((await mentor.json()).mentorReply.text,/Built-in mentor \(OpenAI not configured\)/)
+  } finally {
+    if(child.exitCode===null){child.kill();await new Promise(resolve=>child.once('exit',resolve))}
+    await rm(fallbackFolder,{recursive:true,force:true})
+  }
+})

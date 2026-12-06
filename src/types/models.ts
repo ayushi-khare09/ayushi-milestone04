@@ -222,6 +222,43 @@ export interface PipelineResults {
   risk: RiskResult
 }
 
+export interface WorkspaceResult {
+  generationMode?: 'demo' | 'live'
+  mindMap: {
+    centralTopic: string
+    branches: { label: string; detail: string; children: { label: string; detail: string }[] }[]
+  }
+  architecture: {
+    layers: { name: string; technology: string; description: string }[]
+    dataFlow: { from: string; to: string; label: string }[]
+  }
+  learning: {
+    roadmap: { week: number; title: string; description: string; resources: string[] }[]
+    resources: { title: string; url: string; provider: string; description: string; skillLevel: 'Beginner' | 'Intermediate' | 'Advanced' }[]
+  }
+}
+
+export interface YouTubeVideo {
+  id: string
+  title: string
+  channelTitle: string
+  description: string
+  thumbnail?: string
+  publishedAt?: string
+  url: string
+}
+
+export interface GalleryImage {
+  id: string
+  url: string
+  thumb?: string
+  alt: string
+  source: string
+  sourceUrl?: string
+  photographer?: string
+  photographerUrl?: string
+}
+
 // ── Interactive modules (6–7), used after a run completes ──
 
 /** Module 6 — Conversational Mentor Interaction */
