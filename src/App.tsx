@@ -1,7 +1,7 @@
 import { useEffect, useState, Suspense, lazy } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { BookOpenText, FolderKanban, LayoutDashboard, Map, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, UserRound } from 'lucide-react'
+import { BookOpenText, CalendarDays, FileCheck2, FolderKanban, LayoutDashboard, Map, MessageCircle, Network, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, Sparkles, UserRound, Users } from 'lucide-react'
 import { RequireAuth, RequireFaculty, useAuth } from './auth/AuthContext'
 import { Brand, PageLoading } from './components/ui'
 import { UserMenu } from './components/UserMenu'
@@ -159,13 +159,22 @@ function StudentSidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
 
 /** Faculty only monitor projects, so their menu has the dashboard alone. */
 function FacultySidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+  const items = [
+    { tab: 'overview', label: 'Overview', short: 'Home', icon: LayoutDashboard },
+    { tab: 'students', label: 'Students', short: 'Students', icon: Users },
+    { tab: 'projects', label: 'Project monitoring', short: 'Projects', icon: FolderKanban },
+    { tab: 'messages', label: 'Messages', short: 'Messages', icon: MessageCircle },
+    { tab: 'reviews', label: 'Review center', short: 'Reviews', icon: FileCheck2 },
+    { tab: 'sessions', label: 'Doubt sessions', short: 'Sessions', icon: CalendarDays },
+    { tab: 'insights', label: 'AI insights', short: 'Insights', icon: Sparkles },
+  ]
   return <aside className="student-sidebar" data-collapsed={collapsed} aria-label="Faculty workspace">
     <button className="sidebar-label" type="button" aria-expanded={!collapsed} onClick={onToggle} title={collapsed ? 'Expand faculty menu' : 'Collapse faculty menu'}>
       <span className="sidebar-label-full">FACULTY</span><span className="sidebar-label-short">FAC</span>
       {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
     </button>
     <nav aria-label="Faculty navigation" className="sidebar-links">
-      <NavLink to="/faculty" title={collapsed ? 'Student projects' : undefined} className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}><LayoutDashboard size={17} /><span className="sidebar-full">Student projects</span><span className="sidebar-short" aria-hidden="true">Projects</span></NavLink>
+      {items.map(item => <NavLink key={item.tab} to={`/faculty?tab=${item.tab}`} title={collapsed ? item.label : undefined} className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}><item.icon size={17} /><span className="sidebar-full">{item.label}</span><span className="sidebar-short" aria-hidden="true">{item.short}</span></NavLink>)}
     </nav>
   </aside>
 }

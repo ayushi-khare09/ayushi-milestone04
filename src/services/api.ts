@@ -230,6 +230,29 @@ export const api = {
     save(notesKey(projectId), notes.filter(note => note.id !== noteId))
   },
 
+  /** Faculty: reply to a student's project conversation. */
+  async sendFacultyMessage(projectId: string, text: string): Promise<MentorMessage> {
+    const faculty = requireFaculty()
+    const clean = text.trim()
+    if (!clean) throw new ApiError('Write a reply first.', 400)
+    if (!isDemoMode) {
+      return http<MentorMessage>(`/faculty/projects/${encodeURIComponent(projectId)}/messages`, { method: 'POST', body: JSON.stringify({ text: clean }) })
+    }
+    if (!demoFacultyProjects(false).some(view => view.project.id === projectId)) throw new ApiError('Project not found.', 404)
+    const message: MentorMessage = { id: newId('msg'), projectId, role: 'mentor', text: clean, createdAt: new Date().toISOString() }
+    save(`mentor:${projectId}`, [...load<MentorMessage[]>(`mentor:${projectId}`, []), message])
+    notifyDataChanged()
+    void faculty
+    return message
+  },
+
+  /** Faculty: read the reports submitted for a project. */
+  async listFacultyReports(projectId: string): Promise<ProjectReport[]> {
+    requireFaculty()
+    if (isDemoMode) return load<ProjectReport[]>(`reports:${projectId}`, [])
+    return http<ProjectReport[]>(`/faculty/projects/${encodeURIComponent(projectId)}/reports`)
+  },
+
   /** Student: feedback notes faculty wrote on one of your projects, newest first. */
   async getProjectNotes(projectId: string): Promise<FacultyNote[]> {
     if (!isDemoMode) return http<FacultyNote[]>(`/projects/${encodeURIComponent(projectId)}/notes`)

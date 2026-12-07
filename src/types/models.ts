@@ -343,3 +343,48 @@ export interface FacultyProjectView {
   /** Detail view only: feedback notes, newest first. */
   notes?: FacultyNote[]
 }
+
+// ── Faculty workspace additions ──
+
+export type FacultyRequestCategory = 'message' | 'doubt' | 'review' | 'approval' | 'update'
+export type FacultyRequestPriority = 'high' | 'medium' | 'low'
+
+export interface FacultyRequest {
+  id: string
+  projectId: string
+  studentId: string
+  studentName: string
+  projectTitle: string
+  category: FacultyRequestCategory
+  message: string
+  priority: FacultyRequestPriority
+  createdAt: ISODate
+  read: boolean
+  dismissed: boolean
+}
+
+export type DoubtSessionStatus = 'pending' | 'accepted' | 'completed' | 'rejected'
+
+export interface DoubtSession {
+  id: string
+  projectId: string
+  studentId: string
+  studentName: string
+  projectTitle: string
+  topic: string
+  requestedAt: ISODate
+  scheduledAt?: ISODate
+  status: DoubtSessionStatus
+  notes?: string
+}
+
+export type ReviewDecision = 'pending' | 'approved' | 'rejected' | 'changes-requested'
+
+export interface FacultyReview {
+  id: string
+  projectId: string
+  kind: ProjectReport['kind']
+  decision: ReviewDecision
+  comments: string
+  updatedAt: ISODate
+}

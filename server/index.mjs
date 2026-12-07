@@ -13,7 +13,7 @@ for (const envFile of [resolve(serverDir, '.env'), resolve(projectDir, '.env')])
 }
 
 const { authenticate, createProject, databasePath, deleteProject, getMilestoneProgress, getProfile, getProject, getRun, isCancelled, listProjects, login, logout, ownsProfile, register, requestCancel, saveProfile, saveRun, setLatestRun, setMilestoneProgress,
-  saveMentorMessage, getMentorMessages, saveReport, listReports, getReport, listAllProjects, getAnyProject, saveMentorSummary, listFacultyNotes, addFacultyNote, deleteFacultyNote,
+  saveMentorMessage, saveFacultyMentorMessage, getMentorMessages, saveReport, listReports, listFacultyReports, getReport, listAllProjects, getAnyProject, saveMentorSummary, listFacultyNotes, addFacultyNote, deleteFacultyNote,
   assignMentor, assignUnassigned, facultyMembers, getFacultyProfile, saveFacultyProfile, getMentor, setMentor, getProjectWithMentor } = await import('./store.mjs')
 const DOMAINS = ['ai_ml','web','mobile','iot','data','other']
 const facultyProfileSchema = z.object({ specializations: z.array(z.enum(DOMAINS)).min(1).max(3).transform(list => [...new Set(list)]), capacity: z.number().int().min(1).max(60).default(15), department: z.string().trim().min(2, 'Enter your department.').max(80) })
@@ -585,6 +585,16 @@ const server = createServer(async (request, response) => {
       if (facultyProject && request.method==='GET') {
         const detail=getAnyProject(facultyProject[1]); if(!detail) throw Object.assign(new Error('Project not found.'),{status:404})
         sendJson(request,response,200,detail); return
+      }
+      const facultyMessages=url.pathname.match(/^\/faculty\/projects\/([^/]+)\/messages$/)
+      if (facultyMessages && request.method==='POST') {
+        const body=z.object({text:z.string().trim().min(1).max(4000)}).parse(await readJson(request))
+        if(!getAnyProject(facultyMessages[1])) throw Object.assign(new Error('Project not found.'),{status:404})
+        sendJson(request,response,201,saveFacultyMentorMessage(facultyMessages[1],body.text)); return
+      }
+      const facultyReports=url.pathname.match(/^\/faculty\/projects\/([^/]+)\/reports$/)
+      if (facultyReports && request.method==='GET') {
+        sendJson(request,response,200,listFacultyReports(facultyReports[1])); return
       }
       const summaryMatch=url.pathname.match(/^\/faculty\/projects\/([^/]+)\/summary$/)
       if (summaryMatch && request.method==='POST') {

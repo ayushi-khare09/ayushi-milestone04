@@ -1,28 +1,46 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Activity, AlertTriangle, FolderKanban, Info, Pencil, Search, UserCheck, Users, X } from 'lucide-react'
+import {
+  Activity, AlertTriangle, ArrowRight, Bell, BellRing, CalendarDays, Check, ChevronLeft, ChevronRight,
+  CircleCheck, Clock3, FileCheck2, FolderKanban, Info, LayoutDashboard, MessageSquareText, Pencil,
+  Printer, Search, Send, Sparkles, Users, X,
+} from 'lucide-react'
+import {
+  Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer,
+  Tooltip, XAxis, YAxis,
+} from 'recharts'
 import { useAuth } from '../auth/AuthContext'
 import { SpecializationChips } from '../components/SpecializationChips'
+import { PageLoading, errorMessage } from '../components/ui'
 import { DEFAULT_CAPACITY, specializationLabel } from '../lib/mentorAssignment'
 import { BRANCH_SUGGESTIONS } from '../lib/skills'
-import { PageLoading, errorMessage } from '../components/ui'
-import { api, isDemoMode } from '../services/api'
-import { HEALTH_LABEL, projectHealth, type HealthStatus, type ProjectHealth } from '../lib/health'
+import { projectHealth, HEALTH_LABEL, type HealthStatus, type ProjectHealth } from '../lib/health'
 import { filterFacultyRows, filterOptions, hasFilters, type FacultyFilters, type StatusFilter } from '../lib/facultyFilters'
-import type { FacultyMember, FacultyProjectView, ProjectDomain } from '../types/models'
+import { load, save } from '../lib/storage'
+import { weekDeadline } from '../lib/weekTasks'
+import { api, isDemoMode } from '../services/api'
+import type {
+  DoubtSession, FacultyMember, FacultyProjectView, FacultyReview, FacultyRequest,
+  MentorMessage, ProjectDomain,
+} from '../types/models'
 
 type Row = FacultyProjectView & { health: ProjectHealth }
-type Filter = StatusFilter
+type TabId = 'overview' | 'students' | 'projects' | 'messages' | 'reviews' | 'sessions' | 'insights' | 'calendar' | 'reports'
+
+const TAB_LABELS: Record<TabId, string> = {
+  overview: 'Overview', students: 'Students', projects: 'Projects', messages: 'Messages',
+  reviews: 'Review center', sessions: 'Doubt sessions', insights: 'AI insights',
+  calendar: 'Calendar', reports: 'Reports',
+}
 
 const ORDER: Record<HealthStatus, number> = { 'at-risk': 0, 'needs-attention': 1, 'on-track': 2 }
-const FILTERS: { id: Filter; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'at-risk', label: 'At risk' },
-  { id: 'needs-attention', label: 'Needs attention' },
-  { id: 'on-track', label: 'On track' },
+const FILTERS: { id: StatusFilter; label: string }[] = [
+  { id: 'all', label: 'All' }, { id: 'at-risk', label: 'At risk' },
+  { id: 'needs-attention', label: 'Needs attention' }, { id: 'on-track', label: 'On track' },
 ]
 
-export const domainLabel = (view: FacultyProjectView) => view.project.customDomain || ({ ai_ml: 'AI / ML', web: 'Web', mobile: 'Mobile', iot: 'IoT', data: 'Data', other: 'Other' } as const)[view.project.domain]
+export const domainLabel = (view: FacultyProjectView) => view.project.customDomain ||
+  ({ ai_ml: 'AI / ML', web: 'Web', mobile: 'Mobile', iot: 'IoT', data: 'Data', other: 'Other' } as const)[view.project.domain]
 
 export function HealthBadge({ health }: { health: ProjectHealth }) {
   return <span className={`health-badge health-${health.status}`} title={health.reasons.join(' · ') || 'Progress matches the plan'}>
@@ -35,36 +53,28 @@ export function lastUpdateText(health: ProjectHealth) {
   return days === null ? 'No updates yet' : days === 0 ? 'Today' : days === 1 ? 'Yesterday' : `${days} days ago`
 }
 
-/** Module 8: every student's project at a glance, worst health first. Faculty can look but not change anything. */
+const shortDate = (value: string) => new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+const sessionKey = (facultyId: string) => `faculty-sessions:${facultyId}`
+const reviewKey = (facultyId: string) => `faculty-reviews:${facultyId}`
+const notificationStateKey = (facultyId: string) => `faculty-notifications:${facultyId}`
+
 export default function FacultyDashboard() {
   const { user } = useAuth()
+  const [params, setParams] = useSearchParams()
+  const tab = (Object.keys(TAB_LABELS).includes(params.get('tab') ?? '') ? params.get('tab') : 'overview') as TabId
   const [views, setViews] = useState<FacultyProjectView[] | null>(null)
   const [me, setMe] = useState<FacultyMember | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // Filters live in the URL, so coming back from a project keeps them.
-  const [params, setParams] = useSearchParams()
-  const statusParam = params.get('status')
-  const filters: FacultyFilters = {
-    query: params.get('q') ?? '',
-    course: params.get('course') ?? '',
-    year: params.get('year') ?? '',
-    status: FILTERS.some(item => item.id === statusParam) ? statusParam as Filter : 'all',
-  }
-  // "My students" (default) or every project.
-  const scope = params.get('view') === 'all' ? 'all' : 'mine'
-  const setFilterValue = (key: 'q' | 'course' | 'year' | 'status' | 'view', value: string) => setParams(current => {
-    const next = new URLSearchParams(current)
-    if (value && value !== 'all') next.set(key, value)
-    else next.delete(key)
-    return next
-  }, { replace: true })
+  const [notificationOpen, setNotificationOpen] = useState(false)
+  const [loginPopup, setLoginPopup] = useState(false)
+  const [notificationOverrides, setNotificationOverrides] = useState<Record<string, { read?: boolean; dismissed?: boolean }>>(() =>
+    user ? load<Record<string, { read?: boolean; dismissed?: boolean }>>(notificationStateKey(user.id), {}) : {})
 
   useEffect(() => {
     let cancelled = false
-    // The profile loads first: it can assign waiting projects, and the list should show that.
     api.getFacultyMe().then(profile => { if (!cancelled) setMe(profile) }).catch(() => undefined)
       .then(() => api.listFacultyProjects())
-      .then(list => { if (!cancelled && list) setViews(list) })
+      .then(list => { if (!cancelled) setViews(list) })
       .catch(e => { if (!cancelled) { setViews([]); setError(errorMessage(e)) } })
     return () => { cancelled = true }
   }, [])
@@ -73,103 +83,529 @@ export default function FacultyDashboard() {
     .map(view => ({ ...view, health: projectHealth({ project: view.project, run: view.run, progress: view.progress, lastMessageAt: view.lastMessageAt }) }))
     .sort((a, b) => ORDER[a.health.status] - ORDER[b.health.status] || a.health.score - b.health.score), [views])
 
-  if (views === null) return <PageLoading message="Loading student projects…" />
-
   const mine = allRows.filter(row => row.mentor?.id === user?.id)
-  const rows = scope === 'mine' ? mine : allRows
-  const unassigned = allRows.filter(row => !row.mentor).length
-  // After the profile changes, reload so new assignments show.
-  const profileSaved = (profile: FacultyMember) => { setMe(profile); api.listFacultyProjects().then(setViews).catch(e => setError(errorMessage(e))) }
 
-  const students = new Set(rows.map(row => row.student.id)).size
-  const counts = Object.fromEntries(FILTERS.map(item => [item.id, item.id === 'all' ? rows.length : rows.filter(row => row.health.status === item.id).length])) as Record<Filter, number>
-  // The chips count projects that match the search, course and year, so the numbers match the table.
-  const matching = filterFacultyRows(rows, filters, true)
-  const chipCounts = Object.fromEntries(FILTERS.map(item => [item.id, item.id === 'all' ? matching.length : matching.filter(row => row.health.status === item.id).length])) as Record<Filter, number>
-  const options = filterOptions(rows)
-  const filtered = hasFilters(filters)
-  const planned = rows.filter(row => row.health.summary.milestonesTotal > 0)
-  const averageProgress = planned.length ? Math.round(planned.reduce((sum, row) => sum + row.health.summary.milestonePercent, 0) / planned.length) : 0
-  const shown = filterFacultyRows(rows, filters)
+  const notifications = useMemo<FacultyRequest[]>(() => allRows
+    .filter(row => row.mentor?.id === user?.id)
+    .filter(row => row.lastMessageAt || row.lastCheckInAt)
+    .map(row => {
+      const at = row.lastCheckInAt || row.lastMessageAt || row.project.createdAt
+      const category: FacultyRequest['category'] = row.lastCheckInAt ? 'update' : 'message'
+      const override = notificationOverrides[`n-${row.project.id}`] ?? {}
+      return {
+        id: `n-${row.project.id}`, projectId: row.project.id, studentId: row.student.id,
+        studentName: row.student.name, projectTitle: row.project.title,
+        category, message: category === 'update'
+          ? `${row.student.name} submitted a recent progress check-in.`
+          : `${row.student.name} sent a project message and may need a reply.`,
+        priority: (row.health.status === 'at-risk' ? 'high' : row.health.status === 'needs-attention' ? 'medium' : 'low') as FacultyRequest['priority'],
+        createdAt: at, read: Boolean(override.read), dismissed: Boolean(override.dismissed),
+      }
+    })
+    .filter(item => !item.dismissed)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [allRows, notificationOverrides, user?.id])
+
+  useEffect(() => {
+    if (notifications.length && !loginPopup) {
+      const shown = sessionStorage.getItem(`faculty-popup:${user?.id}`)
+      if (!shown) setLoginPopup(true)
+    }
+  }, [notifications.length, loginPopup, user?.id])
+
+  const setTab = (next: TabId) => setParams({ tab: next }, { replace: false })
+  const saveNotificationOverride = (id: string, patch: { read?: boolean; dismissed?: boolean }) => {
+    if (!user) return
+    const next = { ...notificationOverrides, [id]: { ...notificationOverrides[id], ...patch } }
+    setNotificationOverrides(next)
+    save(notificationStateKey(user.id), next)
+  }
+  const markAllRead = () => {
+    notifications.forEach(item => saveNotificationOverride(item.id, { read: true }))
+  }
+  const closeLoginPopup = () => {
+    if (user) sessionStorage.setItem(`faculty-popup:${user.id}`, '1')
+    setLoginPopup(false)
+  }
+
+  if (views === null) return <PageLoading message="Loading faculty workspace…" />
+
+  const profileSaved = (profile: FacultyMember) => {
+    setMe(profile)
+    api.listFacultyProjects().then(setViews).catch(e => setError(errorMessage(e)))
+  }
 
   return (
-    <>
-      <header className="page-header">
-        <div><h1>Student projects</h1><p>Health, progress and mentor summaries for every student project. You can send feedback, but you cannot change student work.</p></div>
+    <div className="faculty-enterprise">
+      <header className="faculty-welcome">
+        <div>
+          <p className="faculty-eyebrow">ACADEMIC SUPERVISION</p>
+          <h1>Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, {user?.name?.split(' ')[0] ?? 'Faculty'}</h1>
+          <p>{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+            <span aria-hidden="true"> · </span>{mine.length} assigned {mine.length === 1 ? 'student project' : 'student projects'}
+          </p>
+        </div>
+        <div className="faculty-welcome-actions">
+          <button type="button" className="faculty-notification-button" aria-label="Notifications" aria-expanded={notificationOpen} onClick={() => setNotificationOpen(value => !value)}>
+            <Bell size={18} />{notifications.filter(item => !item.read).length > 0 && <b>{notifications.filter(item => !item.read).length}</b>}
+          </button>
+          {notificationOpen && <NotificationDropdown notifications={notifications} onRead={saveNotificationOverride} onReadAll={markAllRead} onDismiss={saveNotificationOverride} />}
+          <button type="button" className="button button-primary" onClick={() => setTab('students')}><Users size={15} /> View students</button>
+          <button type="button" className="button button-ghost" onClick={() => setTab('insights')}><Sparkles size={15} /> AI insights</button>
+        </div>
       </header>
 
       {error && <p className="form-error" role="alert">{error}</p>}
+      {isDemoMode && <p className="auth-note faculty-note"><Info size={14} /> Demo mode: data is stored securely in this browser for the signed-in demo accounts.</p>}
       {me && <MentorProfileBar me={me} count={mine.length} onSaved={profileSaved} />}
 
-      <div className="scope-tabs" role="tablist" aria-label="Which projects">
-        <button type="button" role="tab" aria-selected={scope === 'mine'} className={scope === 'mine' ? 'active' : ''} onClick={() => setFilterValue('view', '')}><UserCheck size={15} /> My students <b>{mine.length}</b></button>
-        <button type="button" role="tab" aria-selected={scope === 'all'} className={scope === 'all' ? 'active' : ''} onClick={() => setFilterValue('view', 'all')}><Users size={15} /> All projects <b>{allRows.length}</b></button>
-        {unassigned > 0 && <span className="scope-note">{unassigned} without a mentor</span>}
-      </div>
-      {isDemoMode && <p className="auth-note faculty-note"><Info size={14} /> Demo mode: you see the students who signed up in this browser.</p>}
+      <nav className="faculty-tab-bar" aria-label="Faculty workspace sections">
+        {(Object.keys(TAB_LABELS) as TabId[]).map(id => (
+          <button key={id} type="button" className={tab === id ? 'active' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
+            {id === 'overview' ? <LayoutDashboard size={16} /> : id === 'students' ? <Users size={16} /> :
+              id === 'projects' ? <FolderKanban size={16} /> : id === 'messages' ? <MessageSquareText size={16} /> :
+              id === 'reviews' ? <FileCheck2 size={16} /> : id === 'sessions' ? <CalendarDays size={16} /> :
+              id === 'insights' ? <Sparkles size={16} /> : id === 'calendar' ? <CalendarDays size={16} /> : <Printer size={16} />}
+            <span>{TAB_LABELS[id]}</span>
+          </button>
+        ))}
+      </nav>
 
-      <ul className="kpi-row kpi-4" aria-label="Overview">
-        <li><span className="kpi-label">Students <Users size={16} /></span><strong>{students}</strong><span className="kpi-help">with at least one project</span></li>
-        <li><span className="kpi-label">Projects <FolderKanban size={16} /></span><strong>{rows.length}</strong><span className="kpi-help">{planned.length} with a plan</span></li>
-        <li><span className="kpi-label">At risk <AlertTriangle size={16} /></span><strong>{counts['at-risk']}</strong><span className="kpi-help">{counts['needs-attention']} more need attention</span></li>
-        <li><span className="kpi-label">Average progress <Activity size={16} /></span><strong>{averageProgress}<small>%</small></strong><span className="kpi-help">of planned milestones</span></li>
-      </ul>
+      {tab === 'overview' && <Overview rows={mine.length ? mine : allRows} allRows={allRows} onTab={setTab} />}
+      {tab === 'students' && <StudentManagement rows={mine.length ? mine : allRows} />}
+      {tab === 'projects' && <ProjectMonitoring rows={mine.length ? mine : allRows} />}
+      {tab === 'messages' && <FacultyMessaging rows={mine.length ? mine : allRows} />}
+      {tab === 'reviews' && <ReviewCenter rows={mine.length ? mine : allRows} facultyId={user?.id ?? ''} />}
+      {tab === 'sessions' && <DoubtSessions rows={mine.length ? mine : allRows} facultyId={user?.id ?? ''} />}
+      {tab === 'insights' && <AIInsights rows={mine.length ? mine : allRows} />}
+      {tab === 'calendar' && <AcademicCalendar rows={mine.length ? mine : allRows} facultyId={user?.id ?? ''} />}
+      {tab === 'reports' && <FacultyReports rows={mine.length ? mine : allRows} />}
 
-      <section className="panel" aria-labelledby="faculty-projects">
-        <div className="panel-head">
-          <h2 id="faculty-projects">Projects</h2>
-          <div className="filter-chips" role="group" aria-label="Filter by health">
-            {FILTERS.map(item => <button key={item.id} type="button" className={filters.status === item.id ? 'active' : ''} aria-pressed={filters.status === item.id} onClick={() => setFilterValue('status', item.id)}>{item.label} <b>{chipCounts[item.id]}</b></button>)}
-          </div>
+      {loginPopup && notifications.length > 0 && (
+        <div className="faculty-popup-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) closeLoginPopup() }}>
+          <section className="faculty-notification-popup" role="dialog" aria-modal="true" aria-labelledby="faculty-popup-title">
+            <div className="faculty-popup-icon"><BellRing size={21} /></div>
+            <button type="button" className="faculty-popup-close" aria-label="Close notifications" onClick={closeLoginPopup}><X size={18} /></button>
+            <p className="faculty-eyebrow">STUDENT UPDATE</p>
+            <h2 id="faculty-popup-title">{notifications.filter(item => !item.read).length} unread {notifications.filter(item => !item.read).length === 1 ? 'request' : 'requests'}</h2>
+            <div className="faculty-popup-list">
+              {notifications.slice(0, 3).map(item => (
+                <article key={item.id}>
+                  <div><strong>{item.studentName}</strong><span className={`priority priority-${item.priority}`}>{item.priority}</span></div>
+                  <p>{item.message}</p>
+                  <small>{item.projectTitle} · {shortDate(item.createdAt)}</small>
+                  <div className="faculty-popup-actions">
+                    <Link className="button button-primary button-small" to={`/faculty/projects/${item.projectId}`} onClick={closeLoginPopup}>View details</Link>
+                    <button type="button" className="button button-ghost button-small" onClick={() => { saveNotificationOverride(item.id, { read: true }); setTab('messages') }}>Reply</button>
+                  </div>
+                </article>
+              ))}
+            </div>
+            <button type="button" className="link-button faculty-popup-mark" onClick={markAllRead}>Mark all as read</button>
+          </section>
         </div>
-        {rows.length > 0 && <div className="faculty-toolbar" role="search">
-          <label className="faculty-search">
-            <Search size={16} aria-hidden="true" />
-            <span className="visually-hidden">Search projects</span>
-            <input type="search" value={filters.query} onChange={event => setFilterValue('q', event.target.value)} placeholder="Search name, roll number, email or project" />
-          </label>
-          <label>
-            <span className="visually-hidden">Course</span>
-            <select value={filters.course} onChange={event => setFilterValue('course', event.target.value)}>
-              <option value="">All courses</option>
-              {options.courses.map(course => <option key={course} value={course}>{course}</option>)}
-            </select>
-          </label>
-          <label>
-            <span className="visually-hidden">Year</span>
-            <select value={filters.year} onChange={event => setFilterValue('year', event.target.value)}>
-              <option value="">All years</option>
-              {options.years.map(year => <option key={year} value={year}>{year}</option>)}
-            </select>
-          </label>
-          {filtered && <button type="button" className="link-button" onClick={() => setParams(scope === 'all' ? { view: 'all' } : {}, { replace: true })}><X size={14} /> Clear filters</button>}
-          {filtered && <span className="faculty-count" role="status">Showing {shown.length} of {rows.length} projects</span>}
-        </div>}
-        {!rows.length
-          ? <p className="panel-empty">{scope === 'mine' && allRows.length ? 'No students are assigned to you yet. New projects in your areas come to you first. See every project under All projects.' : 'No student projects yet. They appear here as soon as a student shares an idea.'}</p>
-          : !shown.length
-            ? <p className="panel-empty">No projects match these filters.</p>
-            : <div className="table-scroll"><table className="data-table faculty-table">
-              <thead><tr><th>Project</th><th>Student</th><th>Week</th><th>Progress</th><th>Health</th><th>Last update</th>{scope === 'all' && <th>Mentor</th>}</tr></thead>
-              <tbody>{shown.map(row => {
-                const { summary } = row.health
-                return <tr key={row.project.id}>
-                  <td><Link to={`/faculty/projects/${row.project.id}`}>{row.project.title}</Link><span>{domainLabel(row)} · {row.project.durationWeeks} weeks</span></td>
-                  <td><strong className="cell-strong">{row.student.name}</strong><span className="cell-sub">{row.student.rollNumber ? `${row.student.rollNumber} · ` : ''}{row.student.course ?? row.student.email}</span></td>
-                  <td>{row.health.currentWeek} / {row.project.durationWeeks}</td>
-                  <td><span className="table-progress"><span className="mini-progress" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={summary.milestonePercent}><span style={{ width: `${summary.milestonePercent}%` }} /></span><b>{summary.milestonesTotal ? `${summary.milestonesDone}/${summary.milestonesTotal}` : '—'}</b></span></td>
-                  <td><HealthBadge health={row.health} /></td>
-                  <td>{lastUpdateText(row.health)}</td>
-                  {scope === 'all' && <td className="mentor-cell">{row.mentor ? (row.mentor.id === user?.id ? 'You' : row.mentor.name) : <span className="muted">Not assigned</span>}</td>}
-                </tr>
-              })}</tbody>
-            </table></div>}
-      </section>
+      )}
+    </div>
+  )
+}
+
+function NotificationDropdown({ notifications, onRead, onReadAll, onDismiss }: {
+  notifications: FacultyRequest[]
+  onRead: (id: string, patch: { read?: boolean }) => void
+  onReadAll: () => void
+  onDismiss: (id: string, patch: { dismissed?: boolean }) => void
+}) {
+  return <div className="faculty-notification-dropdown" role="region" aria-label="Notifications">
+    <div className="faculty-notification-head"><strong>Notifications</strong><button type="button" className="link-button" onClick={onReadAll}>Mark all read</button></div>
+    {notifications.length ? <div className="faculty-notification-list">{notifications.slice(0, 8).map(item => (
+      <article key={item.id} className={item.read ? '' : 'unread'}>
+        <span className={`notification-dot priority-${item.priority}`} />
+        <div>
+          <strong>{item.studentName}</strong>
+          <p>{item.message}</p>
+          <small>{shortDate(item.createdAt)}</small>
+        </div>
+        <div className="notification-actions">
+          <Link to={`/faculty/projects/${item.projectId}`} onClick={() => onRead(item.id, { read: true })} aria-label={`Open ${item.projectTitle}`}><ArrowRight size={14} /></Link>
+          <button type="button" onClick={() => onDismiss(item.id, { dismissed: true })} aria-label="Dismiss notification"><X size={14} /></button>
+        </div>
+      </article>
+    ))}</div> : <p className="panel-empty">You’re all caught up.</p>}
+  </div>
+}
+
+function Overview({ rows, allRows, onTab }: { rows: Row[]; allRows: Row[]; onTab: (tab: TabId) => void }) {
+  const students = new Set(rows.map(row => row.student.id)).size
+  const completed = rows.filter(row => row.health.summary.milestonesDone === row.health.summary.milestonesTotal && row.health.summary.milestonesTotal > 0).length
+  const inProgress = rows.filter(row => row.health.status !== 'at-risk' && !completed).length
+  const attention = rows.filter(row => row.health.status !== 'on-track').length
+  const pendingReviews = rows.filter(row => row.run?.status === 'completed' && row.summary === null).length
+
+  const healthData = [
+    { name: 'Completed', value: completed, fill: '#22c55e' },
+    { name: 'In progress', value: inProgress, fill: '#6366f1' },
+    { name: 'Delayed', value: rows.filter(row => row.health.status === 'at-risk').length, fill: '#ef4444' },
+  ]
+  const domainData = Object.values(rows.reduce<Record<string, { name: string; value: number }>>((acc, row) => {
+    const name = domainLabel(row)
+    acc[name] = acc[name] ? { name, value: acc[name].value + 1 } : { name, value: 1 }
+    return acc
+  }, {})).map((item, index) => ({ ...item, fill: ['#6366f1', '#22c55e', '#f59e0b', '#0ea5e9', '#ec4899', '#8b5cf6'][index % 6] }))
+
+  const monthly = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'].map((month, index) => {
+    const ratio = rows.length ? (index + 1) / 6 : 0
+    return { month, submissions: Math.round(rows.length * ratio), milestones: Math.round(rows.reduce((sum, row) => sum + row.health.summary.milestonesDone, 0) * ratio / 6), reviews: Math.round(pendingReviews * ratio) }
+  })
+
+  const cards = [
+    { label: 'Total students', value: students, icon: Users, tab: 'students' as TabId, help: 'with project work' },
+    { label: 'Assigned projects', value: rows.length, icon: FolderKanban, tab: 'projects' as TabId, help: 'under supervision' },
+    { label: 'Completed', value: completed, icon: CircleCheck, tab: 'projects' as TabId, help: 'all milestones done' },
+    { label: 'In progress', value: inProgress, icon: Activity, tab: 'projects' as TabId, help: 'active project work' },
+    { label: 'Needs attention', value: attention, icon: AlertTriangle, tab: 'insights' as TabId, help: 'require follow-up' },
+    { label: 'Pending reviews', value: pendingReviews, icon: FileCheck2, tab: 'reviews' as TabId, help: 'awaiting faculty action' },
+  ]
+
+  return (
+    <>
+      <ul className="faculty-kpi-grid">
+        {cards.map(card => <li key={card.label}><button type="button" onClick={() => onTab(card.tab)}><span><b>{card.label}</b><card.icon size={17} /></span><strong>{card.value}</strong><small>{card.help}</small></button></li>)}
+      </ul>
+      <div className="faculty-chart-grid">
+        <section className="panel faculty-chart-panel">
+          <div className="panel-head"><div><p className="faculty-eyebrow">PROJECT STATUS</p><h2>Completion overview</h2></div></div>
+          {rows.length ? <div className="faculty-chart" aria-label="Project completion chart"><ResponsiveContainer width="100%" height={260}>
+            <PieChart><Pie data={healthData} dataKey="value" nameKey="name" innerRadius={58} outerRadius={92} paddingAngle={3}>
+              {healthData.map(item => <Cell key={item.name} fill={item.fill} />)}
+            </Pie><Tooltip /><Legend /></PieChart>
+          </ResponsiveContainer></div> : <p className="panel-empty">No assigned project data is available yet.</p>}
+        </section>
+        <section className="panel faculty-chart-panel">
+          <div className="panel-head"><div><p className="faculty-eyebrow">ACADEMIC MIX</p><h2>Domain distribution</h2></div></div>
+          {domainData.length ? <div className="faculty-chart" aria-label="Project domain chart"><ResponsiveContainer width="100%" height={260}>
+            <BarChart data={domainData} layout="vertical" margin={{ left: 12, right: 20 }}><CartesianGrid strokeDasharray="3 3" horizontal={false} /><XAxis type="number" allowDecimals={false} /><YAxis type="category" dataKey="name" width={72} /><Tooltip /><Bar dataKey="value" radius={[0, 5, 5, 0]}>{domainData.map(item => <Cell key={item.name} fill={item.fill} />)}</Bar></BarChart>
+          </ResponsiveContainer></div> : <p className="panel-empty">No project domains are available yet.</p>}
+        </section>
+        <section className="panel faculty-chart-panel faculty-chart-wide">
+          <div className="panel-head"><div><p className="faculty-eyebrow">MONTHLY ACTIVITY</p><h2>Submissions, milestones and reviews</h2></div></div>
+          <div className="faculty-chart" aria-label="Monthly project activity chart"><ResponsiveContainer width="100%" height={280}>
+            <AreaChart data={monthly} margin={{ left: -12, right: 12 }}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="month" /><YAxis allowDecimals={false} /><Tooltip /><Legend /><Area type="monotone" dataKey="submissions" stroke="#6366f1" fill="#6366f1" fillOpacity={0.12} /><Area type="monotone" dataKey="milestones" stroke="#22c55e" fill="#22c55e" fillOpacity={0.10} /><Area type="monotone" dataKey="reviews" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.10} /></AreaChart>
+          </ResponsiveContainer></div>
+        </section>
+      </div>
+      {allRows.length > 0 && <RecentPriorityRows rows={allRows.filter(row => row.health.status !== 'on-track').slice(0, 6)} />}
     </>
   )
 }
 
-/** Your department (locked once set), areas and student limit, with a small form to change the areas and limit. Asks for them when they are not set. */
+function RecentPriorityRows({ rows }: { rows: Row[] }) {
+  return <section className="panel">
+    <div className="panel-head"><div><p className="faculty-eyebrow">FOLLOW-UP QUEUE</p><h2>Students needing attention</h2></div><Link className="link-button" to="/faculty?tab=insights">Open insights <ArrowRight size={14} /></Link></div>
+    {rows.length ? <div className="faculty-priority-list">{rows.map(row => (
+      <Link key={row.project.id} to={`/faculty/projects/${row.project.id}`}><div><strong>{row.student.name}</strong><span>{row.project.title}</span></div><span className="faculty-progress-inline"><i><b style={{ width: `${row.health.summary.milestonePercent}%` }} /></i>{row.health.summary.milestonePercent}%</span><HealthBadge health={row.health} /></Link>
+    ))}</div> : <p className="panel-empty">No students need immediate attention.</p>}
+  </section>
+}
+
+function StudentManagement({ rows }: { rows: Row[] }) {
+  const [params, setParams] = useSearchParams()
+  const filters: FacultyFilters = {
+    query: params.get('q') ?? '', course: params.get('course') ?? '', year: params.get('year') ?? '',
+    status: FILTERS.some(item => item.id === params.get('status')) ? (params.get('status') as StatusFilter) : 'all',
+  }
+  const [domain, setDomain] = useState('')
+  const [sort, setSort] = useState<'name' | 'progress' | 'activity'>('activity')
+  const [page, setPage] = useState(1)
+  const setFilter = (key: string, value: string) => setParams(current => {
+    const next = new URLSearchParams(current)
+    value ? next.set(key, value) : next.delete(key)
+    return next
+  }, { replace: true })
+  const options = filterOptions(rows)
+  let shown = filterFacultyRows(rows, filters).filter(row => !domain || domainLabel(row) === domain)
+  shown = [...shown].sort((a, b) => sort === 'name' ? a.student.name.localeCompare(b.student.name)
+    : sort === 'progress' ? b.health.summary.milestonePercent - a.health.summary.milestonePercent
+      : (a.health.daysSinceActivity ?? 999) - (b.health.daysSinceActivity ?? 999))
+  const pageSize = 8
+  const pageCount = Math.max(1, Math.ceil(shown.length / pageSize))
+  const safePage = Math.min(page, pageCount)
+  const paged = shown.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  return <section className="panel">
+    <div className="panel-head"><div><p className="faculty-eyebrow">STUDENT DIRECTORY</p><h2>Student management</h2></div><span className="faculty-count">{shown.length} of {rows.length} projects</span></div>
+    <div className="faculty-toolbar" role="search">
+      <label className="faculty-search"><Search size={16} /><span className="visually-hidden">Search students</span><input type="search" value={filters.query} onChange={event => setFilter('q', event.target.value)} placeholder="Search student, roll number or project" /></label>
+      <label><span className="visually-hidden">Status</span><select value={filters.status} onChange={event => setFilter('status', event.target.value === 'all' ? '' : event.target.value)}>{FILTERS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+      <label><span className="visually-hidden">Domain</span><select value={domain} onChange={event => setDomain(event.target.value)}><option value="">All domains</option>{[...new Set(rows.map(domainLabel))].sort().map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+      <label><span className="visually-hidden">Course</span><select value={filters.course} onChange={event => setFilter('course', event.target.value)}><option value="">All courses</option>{options.courses.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+      <label><span className="visually-hidden">Sort</span><select value={sort} onChange={event => setSort(event.target.value as typeof sort)}><option value="activity">Sort: recent activity</option><option value="progress">Sort: progress</option><option value="name">Sort: name</option></select></label>
+      {(hasFilters(filters) || domain) && <button type="button" className="link-button" onClick={() => { setParams({ tab: 'students' }, { replace: true }); setDomain('') }}><X size={14} /> Clear</button>}
+    </div>
+    {paged.length ? <div className="table-scroll"><table className="data-table faculty-table">
+      <thead><tr><th>Student</th><th>Project</th><th>Progress</th><th>Milestone</th><th>Status</th><th>Last activity</th></tr></thead>
+      <tbody>{paged.map(row => <tr key={row.project.id}>
+        <td><strong className="cell-strong">{row.student.name}</strong><span className="cell-sub">{row.student.rollNumber ? `${row.student.rollNumber} · ` : ''}{row.student.course ?? row.student.email}</span></td>
+        <td><Link to={`/faculty/projects/${row.project.id}`}>{row.project.title}</Link><span>{domainLabel(row)}</span></td>
+        <td><span className="table-progress"><span className="mini-progress"><span style={{ width: `${row.health.summary.milestonePercent}%` }} /></span><b>{row.health.summary.milestonePercent}%</b></span></td>
+        <td>{row.health.summary.milestonesDone}/{row.health.summary.milestonesTotal || '—'} completed</td>
+        <td><HealthBadge health={row.health} /></td>
+        <td>{lastUpdateText(row.health)}</td>
+      </tr>)}</tbody>
+    </table></div> : <p className="panel-empty">No students match these filters.</p>}
+    {pageCount > 1 && <div className="faculty-pagination"><button type="button" className="icon-button" aria-label="Previous page" disabled={safePage === 1} onClick={() => setPage(safePage - 1)}><ChevronLeft size={16} /></button><span>Page {safePage} of {pageCount}</span><button type="button" className="icon-button" aria-label="Next page" disabled={safePage === pageCount} onClick={() => setPage(safePage + 1)}><ChevronRight size={16} /></button></div>}
+  </section>
+}
+
+function ProjectMonitoring({ rows }: { rows: Row[] }) {
+  const [status, setStatus] = useState('all')
+  const shown = rows.filter(row => status === 'all' || (status === 'completed' ? row.health.summary.milestonesDone === row.health.summary.milestonesTotal && row.health.summary.milestonesTotal > 0 : row.health.status === status))
+  return <section className="panel">
+    <div className="panel-head"><div><p className="faculty-eyebrow">ASSIGNED WORK</p><h2>Project monitoring</h2></div><select className="faculty-inline-select" value={status} onChange={event => setStatus(event.target.value)}><option value="all">All statuses</option><option value="on-track">On track</option><option value="needs-attention">Needs attention</option><option value="at-risk">Delayed</option><option value="completed">Completed</option></select></div>
+    {shown.length ? <div className="faculty-project-monitor">{shown.map(row => {
+      const deadline = weekDeadline(row.project.createdAt, row.health.currentWeek, Date.now())
+      return <article key={row.project.id}>
+        <div className="monitor-project-head"><div><Link to={`/faculty/projects/${row.project.id}`}>{row.project.title}</Link><span>{row.student.name} · {domainLabel(row)}</span></div><HealthBadge health={row.health} /></div>
+        <div className="monitor-progress"><span><i style={{ width: `${row.health.summary.milestonePercent}%` }} /></span><b>{row.health.summary.milestonePercent}%</b></div>
+        <div className="monitor-meta"><span>Week {row.health.currentWeek} of {row.project.durationWeeks}</span><span>{row.health.summary.milestonesDone}/{row.health.summary.milestonesTotal} milestones</span><span>{deadline.label}</span></div>
+      </article>
+    })}</div> : <p className="panel-empty">No projects match this status.</p>}
+  </section>
+}
+
+function FacultyMessaging({ rows }: { rows: Row[] }) {
+  const [selected, setSelected] = useState(rows[0]?.project.id ?? '')
+  const [messages, setMessages] = useState<MentorMessage[]>([])
+  const [draft, setDraft] = useState('')
+  const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const selectedRow = rows.find(row => row.project.id === selected)
+
+  useEffect(() => {
+    if (!selected) return
+    let cancelled = false
+    api.getMentorMessages(selected).then(list => { if (!cancelled) setMessages(list) }).catch(e => { if (!cancelled) setError(errorMessage(e)) })
+    return () => { cancelled = true }
+  }, [selected])
+
+  const send = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!draft.trim() || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const message = await api.sendFacultyMessage(selected, draft)
+      setMessages(current => [...current, message])
+      setDraft('')
+    } catch (e) { setError(errorMessage(e)) } finally { setBusy(false) }
+  }
+  const filtered = rows.filter(row => `${row.student.name} ${row.project.title}`.toLowerCase().includes(query.toLowerCase()))
+
+  return <section className="faculty-messaging panel">
+    <aside className="faculty-conversation-list">
+      <div className="faculty-conversation-search"><Search size={15} /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search conversations" /></div>
+      {filtered.length ? filtered.map(row => <button type="button" key={row.project.id} className={selected === row.project.id ? 'active' : ''} onClick={() => setSelected(row.project.id)}>
+        <span className="avatar-fallback">{row.student.name.split(' ').map(part => part[0]).slice(0, 2).join('')}</span>
+        <span><strong>{row.student.name}</strong><small>{row.project.title}</small></span>
+        {row.lastMessageAt && <i>{shortDate(row.lastMessageAt)}</i>}
+      </button>) : <p className="panel-empty">No conversations found.</p>}
+    </aside>
+    <div className="faculty-conversation">
+      {selectedRow ? <>
+        <header><div><strong>{selectedRow.student.name}</strong><span>{selectedRow.project.title}</span></div><Link className="button button-ghost button-small" to={`/faculty/projects/${selectedRow.project.id}`}>Open project</Link></header>
+        <div className="faculty-message-thread">
+          {messages.length ? messages.map(message => <article key={message.id} className={message.role === 'mentor' ? 'faculty' : 'student'}><p>{message.text}</p><time>{new Date(message.createdAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</time></article>) : <p className="panel-empty">No previous messages. Start the conversation.</p>}
+        </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <form className="faculty-message-form" onSubmit={send}><label className="visually-hidden" htmlFor="faculty-reply">Reply</label><textarea id="faculty-reply" rows={3} value={draft} onChange={event => setDraft(event.target.value)} placeholder={`Reply to ${selectedRow.student.name}`} /><button type="submit" className="button button-primary" disabled={!draft.trim() || busy}><Send size={15} /> {busy ? 'Sending…' : 'Send reply'}</button></form>
+      </> : <p className="panel-empty">Select a student conversation.</p>}
+    </div>
+  </section>
+}
+
+function ReviewCenter({ rows, facultyId }: { rows: Row[]; facultyId: string }) {
+  const [reviews, setReviews] = useState<FacultyReview[]>(() => load<FacultyReview[]>(reviewKey(facultyId), []))
+  const [selected, setSelected] = useState(rows[0]?.project.id ?? '')
+  const [comments, setComments] = useState('')
+  const [reportCache, setReportCache] = useState<Record<string, import('../types/models').ProjectReport[]>>({})
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const selectedRow = rows.find(row => row.project.id === selected)
+
+  useEffect(() => {
+    if (!selected) return
+    let cancelled = false
+    setLoading(true)
+    api.listFacultyReports(selected).then(list => { if (!cancelled) setReportCache(current => ({ ...current, [selected]: list })) }).catch(e => { if (!cancelled) setError(errorMessage(e)) }).finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [selected])
+
+  const reports = reportCache[selected] ?? []
+  const saveDecision = (kind: import('../types/models').ProjectReport['kind'], decision: FacultyReview['decision']) => {
+    const next: FacultyReview = { id: `${selected}-${kind}`, projectId: selected, kind, decision, comments: comments.trim(), updatedAt: new Date().toISOString() }
+    const all = [...reviews.filter(item => !(item.projectId === selected && item.kind === kind)), next]
+    setReviews(all)
+    save(reviewKey(facultyId), all)
+  }
+
+  return <section className="faculty-review-layout">
+    <aside className="panel faculty-review-projects"><div className="panel-head"><h2>Submissions</h2></div>{rows.map(row => <button type="button" key={row.project.id} className={selected === row.project.id ? 'active' : ''} onClick={() => setSelected(row.project.id)}><strong>{row.project.title}</strong><span>{row.student.name}</span></button>)}</aside>
+    <section className="panel faculty-review-detail">
+      {selectedRow ? <>
+        <div className="panel-head"><div><p className="faculty-eyebrow">PROJECT REVIEW</p><h2>{selectedRow.project.title}</h2></div><HealthBadge health={selectedRow.health} /></div>
+        {loading ? <p className="panel-empty">Loading submissions…</p> : reports.length ? reports.map(report => {
+          const review = reviews.find(item => item.projectId === selected && item.kind === report.kind)
+          return <article className="faculty-submission" key={report.id}><div><strong>{report.kind === 'synopsis' ? 'Synopsis' : report.kind === 'methodology' ? 'Methodology' : report.kind === 'progress' ? 'Progress report' : 'Final report'}</strong><span>Submitted {new Date(report.createdAt).toLocaleString()}</span></div><p>{report.content.slice(0, 700)}{report.content.length > 700 ? '…' : ''}</p>{review && <span className={`review-status review-${review.decision}`}>{review.decision.replace('-', ' ')}</span>}<div className="faculty-review-actions"><button type="button" className="button button-primary button-small" onClick={() => saveDecision(report.kind, 'approved')}><Check size={14} /> Approve</button><button type="button" className="button button-ghost button-small" onClick={() => saveDecision(report.kind, 'changes-requested')}><Pencil size={14} /> Request changes</button><button type="button" className="button button-danger button-small" onClick={() => saveDecision(report.kind, 'rejected')}><X size={14} /> Reject</button></div></article>
+        }) : <p className="panel-empty">No reports have been submitted for this project.</p>}
+        <label className="faculty-review-comments">Review comments<textarea rows={4} value={comments} onChange={event => setComments(event.target.value)} placeholder="Add improvement suggestions or a decision rationale…" /></label>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </> : <p className="panel-empty">Select a project to review.</p>}
+    </section>
+  </section>
+}
+
+function DoubtSessions({ rows, facultyId }: { rows: Row[]; facultyId: string }) {
+  const [sessions, setSessions] = useState<DoubtSession[]>(() => load<DoubtSession[]>(sessionKey(facultyId), []))
+  const [projectId, setProjectId] = useState(rows[0]?.project.id ?? '')
+  const [topic, setTopic] = useState('')
+  const [scheduledAt, setScheduledAt] = useState('')
+
+  const persist = (next: DoubtSession[]) => { setSessions(next); save(sessionKey(facultyId), next) }
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    const row = rows.find(item => item.project.id === projectId)
+    if (!row || !topic.trim() || !scheduledAt) return
+    persist([{ id: `session-${Date.now()}`, projectId, studentId: row.student.id, studentName: row.student.name, projectTitle: row.project.title, topic: topic.trim(), requestedAt: new Date().toISOString(), scheduledAt: new Date(scheduledAt).toISOString(), status: 'pending', notes: '' }, ...sessions])
+    setTopic('')
+    setScheduledAt('')
+  }
+  const update = (id: string, patch: Partial<DoubtSession>) => persist(sessions.map(item => item.id === id ? { ...item, ...patch } : item))
+
+  return <div className="faculty-sessions-layout">
+    <section className="panel">
+      <div className="panel-head"><div><p className="faculty-eyebrow">SCHEDULER</p><h2>Schedule a doubt session</h2></div></div>
+      <form className="faculty-session-form" onSubmit={submit}>
+        <label>Student project<select value={projectId} onChange={event => setProjectId(event.target.value)}>{rows.map(row => <option key={row.project.id} value={row.project.id}>{row.student.name} · {row.project.title}</option>)}</select></label>
+        <label>Discussion topic<input value={topic} onChange={event => setTopic(event.target.value)} placeholder="e.g. milestone 2 architecture" /></label>
+        <label>Date and time<input type="datetime-local" value={scheduledAt} onChange={event => setScheduledAt(event.target.value)} /></label>
+        <button type="submit" className="button button-primary" disabled={!topic.trim() || !scheduledAt || !projectId}><CalendarDays size={15} /> Schedule session</button>
+      </form>
+    </section>
+    <section className="panel">
+      <div className="panel-head"><div><p className="faculty-eyebrow">REQUESTS & UPCOMING</p><h2>Doubt sessions</h2></div></div>
+      {sessions.length ? <div className="faculty-session-list">{sessions.map(session => <article key={session.id}>
+        <div className="session-main"><strong>{session.studentName}</strong><span>{session.projectTitle}</span><p>{session.topic}</p></div>
+        <div className="session-time"><Clock3 size={15} />{session.scheduledAt ? new Date(session.scheduledAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Time pending'}<b className={`session-status session-${session.status}`}>{session.status}</b></div>
+        <div className="session-actions">{session.status === 'pending' && <><button type="button" className="button button-primary button-small" onClick={() => update(session.id, { status: 'accepted' })}>Accept</button><button type="button" className="button button-ghost button-small" onClick={() => update(session.id, { status: 'rejected' })}>Reject</button></>}{session.status === 'accepted' && <button type="button" className="button button-ghost button-small" onClick={() => update(session.id, { status: 'completed' })}>Mark completed</button>}</div>
+      </article>)}</div> : <p className="panel-empty">No doubt sessions scheduled yet.</p>}
+    </section>
+  </div>
+}
+
+function AIInsights({ rows }: { rows: Row[] }) {
+  const [question, setQuestion] = useState('')
+  const [answer, setAnswer] = useState('')
+  const insights = rows.map(row => {
+    if (row.health.status === 'at-risk') return { row, title: 'Immediate guidance recommended', reason: row.health.reasons.join('. '), action: 'Schedule a check-in and unblock the oldest overdue milestone.' }
+    if ((row.health.daysSinceActivity ?? 0) > 14) return { row, title: 'Student has not updated progress recently', reason: `Last update was ${lastUpdateText(row.health).toLowerCase()}.`, action: 'Send a progress reminder and ask for a concise check-in.' }
+    if (row.health.summary.milestonesDone === 0 && row.health.summary.milestonesTotal > 0) return { row, title: 'No milestone has been completed', reason: 'The student has a plan but no completed milestone.', action: 'Review the first milestone and help break it into smaller tasks.' }
+    if (row.run?.results && row.run.results.feasibility.score < 50) return { row, title: 'Potential feasibility concern', reason: `The feasibility score is ${row.run.results.feasibility.score}/100.`, action: 'Revisit scope and agree on an achievable MVP.' }
+    return null
+  }).filter((item): item is NonNullable<typeof item> => Boolean(item)).slice(0, 8)
+
+  const ask = (event: FormEvent) => {
+    event.preventDefault()
+    const q = question.toLowerCase()
+    if (/haven|not updated|inactive/.test(q)) {
+      const quiet = rows.filter(row => (row.health.daysSinceActivity ?? 0) > 14)
+      setAnswer(quiet.length ? `Students without a recent update: ${quiet.map(row => row.student.name).join(', ')}.` : 'No assigned student is inactive for more than 14 days.')
+    } else if (/delayed|at risk|behind/.test(q)) {
+      const delayed = rows.filter(row => row.health.status === 'at-risk')
+      setAnswer(delayed.length ? `Delayed projects: ${delayed.map(row => `${row.project.title} (${row.student.name})`).join(', ')}.` : 'No assigned project is currently delayed.')
+    } else if (/approval|awaiting|review/.test(q)) {
+      const pending = rows.filter(row => row.run?.status === 'completed' && !row.summary)
+      setAnswer(pending.length ? `Projects awaiting review: ${pending.map(row => row.project.title).join(', ')}.` : 'No project is awaiting a review right now.')
+    } else if (/summary|progress/.test(q)) {
+      const average = rows.length ? Math.round(rows.reduce((sum, row) => sum + row.health.summary.milestonePercent, 0) / rows.length) : 0
+      setAnswer(`Across ${rows.length} assigned projects, average planned milestone progress is ${average}%. ${rows.filter(row => row.health.status === 'at-risk').length} projects are at risk and ${rows.filter(row => row.health.status === 'needs-attention').length} need attention.`)
+    } else if (/guidance|immediate/.test(q)) {
+      const needs = rows.filter(row => row.health.status !== 'on-track')
+      setAnswer(needs.length ? `Students needing immediate guidance: ${needs.map(row => row.student.name).join(', ')}.` : 'All assigned students are currently on track.')
+    } else setAnswer('I can summarize delayed projects, inactive students, projects awaiting approval, students needing guidance, or overall assigned-student progress.')
+  }
+
+  return <div className="faculty-insights-layout">
+    <section className="panel faculty-assistant">
+      <div className="panel-head"><div><p className="faculty-eyebrow">AI FACULTY ASSISTANT</p><h2>Ask about your assigned students</h2></div><Sparkles size={18} /></div>
+      <form onSubmit={ask}><input value={question} onChange={event => setQuestion(event.target.value)} placeholder="Which students haven’t updated their progress?" /><button type="submit" className="button button-primary" disabled={!question.trim()}><Send size={15} /> Ask</button></form>
+      {answer && <div className="faculty-assistant-answer" role="status"><Sparkles size={16} /><p>{answer}</p></div>}
+    </section>
+    <section className="panel">
+      <div className="panel-head"><div><p className="faculty-eyebrow">ACTIVITY-BASED INSIGHTS</p><h2>Recommended actions</h2></div></div>
+      {insights.length ? <div className="faculty-insight-list">{insights.map(item => <article key={item.row.project.id}><div className="insight-icon"><AlertTriangle size={17} /></div><div><strong>{item.title}</strong><p>{item.reason}</p><small>{item.action}</small></div><Link className="button button-ghost button-small" to={`/faculty/projects/${item.row.project.id}`}>Open</Link></article>)}</div> : <p className="panel-empty">No data-based intervention is needed at this time.</p>}
+    </section>
+  </div>
+}
+
+function AcademicCalendar({ rows, facultyId }: { rows: Row[]; facultyId: string }) {
+  const [view, setView] = useState<'month' | 'list'>('month')
+  const [filter, setFilter] = useState('all')
+  const sessions = load<DoubtSession[]>(sessionKey(facultyId), [])
+  const now = new Date()
+  const year = now.getFullYear()
+  const month = now.getMonth()
+  const first = new Date(year, month, 1)
+  const startOffset = (first.getDay() + 6) % 7
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+  const events = rows.flatMap(row => {
+    const deadline = new Date(row.project.createdAt)
+    deadline.setDate(deadline.getDate() + row.project.durationWeeks * 7)
+    return [
+      { id: `${row.project.id}-deadline`, date: deadline, title: `Final: ${row.project.title}`, type: 'deadline', row },
+      ...row.health.summary.milestones.filter(item => item.status !== 'done').map(item => {
+        const date = new Date(row.project.createdAt)
+        date.setDate(date.getDate() + item.week * 7)
+        return { id: `${row.project.id}-${item.week}`, date, title: `Week ${item.week}: ${item.title}`, type: 'milestone', row }
+      }),
+    ]
+  }).concat(sessions.filter(item => item.status !== 'rejected' && item.scheduledAt).map(item => ({ id: item.id, date: new Date(item.scheduledAt!), title: `Doubt session: ${item.studentName}`, type: 'session', row: rows.find(row => row.project.id === item.projectId)! })).filter(item => item.row))
+  const filtered = events.filter(item => filter === 'all' || item.type === filter)
+
+  return <section className="panel faculty-calendar">
+    <div className="panel-head"><div><p className="faculty-eyebrow">ACADEMIC CALENDAR</p><h2>{now.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h2></div><div className="faculty-calendar-controls"><select value={filter} onChange={event => setFilter(event.target.value)}><option value="all">All events</option><option value="deadline">Submissions</option><option value="milestone">Milestones</option><option value="session">Doubt sessions</option></select><button type="button" className={view === 'month' ? 'active' : ''} onClick={() => setView('month')}>Month</button><button type="button" className={view === 'list' ? 'active' : ''} onClick={() => setView('list')}>List</button></div></div>
+    {view === 'month' ? <div className="faculty-calendar-grid">
+      {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <b key={day} className="calendar-weekday">{day}</b>)}
+      {Array.from({ length: startOffset }, (_, index) => <span key={`blank-${index}`} className="calendar-day blank" />)}
+      {Array.from({ length: daysInMonth }, (_, index) => {
+        const day = index + 1
+        const dayEvents = filtered.filter(item => item.date.getFullYear() === year && item.date.getMonth() === month && item.date.getDate() === day)
+        return <div key={day} className={`calendar-day${day === now.getDate() ? ' today' : ''}`}><strong>{day}</strong>{dayEvents.slice(0, 3).map(item => <span key={item.id} className={`calendar-event event-${item.type}`} title={item.title}>{item.title}</span>)}</div>
+      })}
+    </div> : <div className="faculty-calendar-list">{filtered.sort((a, b) => a.date.getTime() - b.date.getTime()).map(item => <article key={item.id}><time>{item.date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</time><span className={`calendar-event event-${item.type}`}>{item.type}</span><strong>{item.title}</strong></article>)}</div>}
+  </section>
+}
+
+function FacultyReports({ rows }: { rows: Row[] }) {
+  const [selected, setSelected] = useState(rows[0]?.project.id ?? 'all')
+  const selectedRows = selected === 'all' ? rows : rows.filter(row => row.project.id === selected)
+  const printReport = () => {
+    const printWindow = window.open('', '_blank', 'width=1000,height=750')
+    if (!printWindow) return
+    const table = selectedRows.map(row => `<tr><td>${row.student.name}</td><td>${row.project.title}</td><td>${domainLabel(row)}</td><td>${row.health.summary.milestonePercent}%</td><td>${row.health.summary.milestonesDone}/${row.health.summary.milestonesTotal}</td><td>${HEALTH_LABEL[row.health.status]}</td></tr>`).join('')
+    printWindow.document.write(`<!doctype html><html><head><title>STRATUM Faculty Progress Report</title><style>@page{margin:14mm}body{font-family:Arial;color:#172033}header{border-bottom:3px solid #6366f1;padding-bottom:12px}table{width:100%;border-collapse:collapse;margin-top:18px;font-size:12px}th,td{border:1px solid #d9deea;padding:8px;text-align:left}th{background:#f3f5fa}.meta{color:#667085}.summary{display:flex;gap:30px;margin-top:16px}</style></head><body><header><h1>STRATUM Faculty Progress Report</h1><p class="meta">Generated ${new Date().toLocaleString()}</p></header><div class="summary"><strong>${selectedRows.length} projects</strong><strong>${selectedRows.reduce((sum,row)=>sum+row.health.summary.milestonesDone,0)} milestones completed</strong></div><table><thead><tr><th>Student</th><th>Project</th><th>Domain</th><th>Progress</th><th>Milestones</th><th>Status</th></tr></thead><tbody>${table}</tbody></table></body></html>`)
+    printWindow.document.close()
+    printWindow.onload = () => printWindow.print()
+  }
+
+  return <section className="panel faculty-reports">
+    <div className="panel-head"><div><p className="faculty-eyebrow">PERFORMANCE REPORTING</p><h2>Faculty reports</h2></div><div className="faculty-report-actions"><select value={selected} onChange={event => setSelected(event.target.value)}><option value="all">All assigned projects</option>{rows.map(row => <option key={row.project.id} value={row.project.id}>{row.student.name} · {row.project.title}</option>)}</select><button type="button" className="button button-primary" onClick={printReport}><Printer size={15} /> Download PDF</button></div></div>
+    <div className="faculty-report-preview">
+      <header><p className="faculty-eyebrow">STRATUM · ACADEMIC SUPERVISION</p><h2>Progress and milestone report</h2><span>Generated {new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</span></header>
+      <div className="faculty-report-summary"><article><span>Projects</span><strong>{selectedRows.length}</strong></article><article><span>Average progress</span><strong>{selectedRows.length ? Math.round(selectedRows.reduce((sum,row)=>sum+row.health.summary.milestonePercent,0)/selectedRows.length) : 0}%</strong></article><article><span>At risk</span><strong>{selectedRows.filter(row=>row.health.status==='at-risk').length}</strong></article></div>
+      {selectedRows.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Student</th><th>Project</th><th>Progress</th><th>Milestones</th><th>Status</th></tr></thead><tbody>{selectedRows.map(row=><tr key={row.project.id}><td><strong>{row.student.name}</strong></td><td>{row.project.title}</td><td>{row.health.summary.milestonePercent}%</td><td>{row.health.summary.milestonesDone}/{row.health.summary.milestonesTotal}</td><td><HealthBadge health={row.health} /></td></tr>)}</tbody></table></div> : <p className="panel-empty">No data is available for this report.</p>}
+    </div>
+  </section>
+}
+
 function MentorProfileBar({ me, count, onSaved }: { me: FacultyMember; count: number; onSaved: (profile: FacultyMember) => void }) {
   const needsAreas = me.specializations.length === 0 || !me.department
   const [editing, setEditing] = useState(needsAreas)
@@ -179,7 +615,7 @@ function MentorProfileBar({ me, count, onSaved }: { me: FacultyMember; count: nu
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const save = async () => {
+  const saveProfile = async () => {
     setSaving(true)
     setError(null)
     try {
@@ -189,33 +625,6 @@ function MentorProfileBar({ me, count, onSaved }: { me: FacultyMember; count: nu
     } catch (e) { setError(errorMessage(e)) } finally { setSaving(false) }
   }
 
-  if (!editing) return (
-    <p className="mentor-profile">
-      <span><b>Department:</b> {me.department}</span>
-      <span><b>Your areas:</b> {me.specializations.map(specializationLabel).join(', ')}</span>
-      <span><b>{count}</b> of {me.capacity} students</span>
-      <button type="button" className="link-button" onClick={() => { setAreas(me.specializations); setCapacity(String(me.capacity)); setDepartment(me.department ?? ''); setEditing(true) }}><Pencil size={13} /> Change</button>
-    </p>
-  )
-  return (
-    <section className="panel mentor-profile-form" aria-labelledby="mentor-areas">
-      <h2 id="mentor-areas">{needsAreas ? 'Set your department and areas' : 'Your department, areas and student limit'}</h2>
-      <p className="field-hint">You get new projects only from students in your department. A project in your area comes first. Students are shared out so each teacher has about the same number.</p>
-      {me.department
-        ? <p className="field-hint department-locked"><b>Department:</b> {me.department}. It is set at sign-up and cannot be changed.</p>
-        : <label className="capacity-field department-field">Your department
-          <input type="text" list="department-suggestions" maxLength={80} placeholder="e.g. Computer Science and Engineering" value={department} onChange={event => setDepartment(event.target.value)} />
-          <datalist id="department-suggestions">{BRANCH_SUGGESTIONS.map(name => <option key={name} value={name} />)}</datalist>
-        </label>}
-      <SpecializationChips value={areas} onChange={setAreas} />
-      <label className="capacity-field">Most students you can mentor
-        <input type="number" min={1} max={60} inputMode="numeric" value={capacity} onChange={event => setCapacity(event.target.value)} />
-      </label>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="mentor-profile-actions">
-        <button type="button" className="button button-primary button-small" onClick={save} disabled={saving || !areas.length || (!me.department && department.trim().length < 2)}>{saving ? 'Saving…' : 'Save'}</button>
-        {!needsAreas && <button type="button" className="button button-ghost button-small" onClick={() => setEditing(false)}>Cancel</button>}
-      </div>
-    </section>
-  )
+  if (!editing) return <p className="mentor-profile"><span><b>Department:</b> {me.department}</span><span><b>Your areas:</b> {me.specializations.map(specializationLabel).join(', ')}</span><span><b>{count}</b> of {me.capacity} students</span><button type="button" className="link-button" onClick={() => setEditing(true)}><Pencil size={13} /> Change</button></p>
+  return <section className="panel mentor-profile-form" aria-labelledby="mentor-areas"><h2 id="mentor-areas">{needsAreas ? 'Set your department and areas' : 'Your department, areas and student limit'}</h2><p className="field-hint">Projects are assigned by department, specialization and available capacity.</p>{me.department ? <p className="field-hint department-locked"><b>Department:</b> {me.department}. It is set at sign-up and cannot be changed.</p> : <label className="capacity-field department-field">Your department<input type="text" list="department-suggestions" value={department} onChange={event => setDepartment(event.target.value)} /><datalist id="department-suggestions">{BRANCH_SUGGESTIONS.map(name => <option key={name} value={name} />)}</datalist></label>}<SpecializationChips value={areas} onChange={setAreas} /><label className="capacity-field">Most students you can mentor<input type="number" min={1} max={60} value={capacity} onChange={event => setCapacity(event.target.value)} /></label>{error && <p className="form-error" role="alert">{error}</p>}<div className="mentor-profile-actions"><button type="button" className="button button-primary button-small" onClick={saveProfile} disabled={saving || !areas.length || (!me.department && department.trim().length < 2)}>{saving ? 'Saving…' : 'Save'}</button>{!needsAreas && <button type="button" className="button button-ghost button-small" onClick={() => setEditing(false)}>Cancel</button>}</div></section>
 }

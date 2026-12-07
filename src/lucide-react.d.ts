@@ -10,12 +10,17 @@ declare module 'lucide-react' {
   export const Bot: any
   export const BookOpen: any
   export const BookOpenText: any
+  export const Bell: any
+  export const BellRing: any
   export const BrainCircuit: any
   export const Briefcase: any
   export const CalendarCheck: any
+  export const CalendarDays: any
   export const Camera: any
   export const Check: any
   export const ChevronDown: any
+  export const ChevronLeft: any
+  export const ChevronRight: any
   export const CircleAlert: any
   export const CircleCheck: any
   export const ClipboardCheck: any

@@ -161,6 +161,14 @@ export function saveMentorMessage(user, projectId, role, text) {
   return message
 }
 
+export function saveFacultyMentorMessage(projectId, text) {
+  if (!db.prepare('SELECT id FROM projects WHERE id=?').get(projectId)) throw Object.assign(new Error('Project not found.'), { status: 404 })
+  const message = { id: id('msg'), projectId, role: 'mentor', text, createdAt: now() }
+  db.prepare('INSERT INTO mentor_messages(id, project_id, role, text, created_at) VALUES(?, ?, ?, ?, ?)')
+    .run(message.id, message.projectId, message.role, message.text, message.createdAt)
+  return message
+}
+
 export function getMentorMessages(user, projectId) {
   const project = getProject(user, projectId)
   if (!project) throw Object.assign(new Error('Project not found.'), { status: 404 })
@@ -180,6 +188,12 @@ export function saveReport(user, projectId, kind, content) {
 export function listReports(user, projectId) {
   const project = getProject(user, projectId)
   if (!project) throw Object.assign(new Error('Project not found.'), { status: 404 })
+  return db.prepare('SELECT id, project_id AS projectId, kind, content, created_at AS createdAt FROM reports WHERE project_id = ? ORDER BY created_at DESC')
+    .all(projectId)
+}
+
+export function listFacultyReports(projectId) {
+  if (!db.prepare('SELECT id FROM projects WHERE id=?').get(projectId)) throw Object.assign(new Error('Project not found.'), { status: 404 })
   return db.prepare('SELECT id, project_id AS projectId, kind, content, created_at AS createdAt FROM reports WHERE project_id = ? ORDER BY created_at DESC')
     .all(projectId)
 }
